@@ -1,8 +1,10 @@
-const CATS=["Spożywcze","Higiena i kosmetyki","Chemia domowa","Dom i ogród","Samochód","Paliwo i transport","Rachunki i opłaty","Zdrowie","Odzież","Jedzenie na mieście","Rozrywka i hobby","Elektronika","Dzieci","Zwierzęta","Alkohol i tytoń","Inne"];
+const CATS=["Spożywcze","Higiena i kosmetyki","Chemia domowa","Dom i ogród","Samochód","Paliwo i transport","Rachunki i opłaty","Zdrowie","Odzież","Jedzenie na mieście","Rozrywka i hobby","Elektronika","Dzieci","Zwierzęta","Alkohol i tytoń","Znicze i cmentarz","Kaucja","Inne"];
 const plain=s=>String(s).toLowerCase().replace(/ł/g,"l").normalize("NFD").replace(/[̀-ͯ]/g,"");
 /* słowa kluczowe: dopasowanie od początku wyrazu, kolejność ma znaczenie */
 const KEYS=[
-["Inne","torba kaucja puszka.kaucja"],
+["Kaucja","kaucj puszka.?kauc but.?plastik.?kauc"],
+["Znicze i cmentarz","znicz wklad.?do.?zn wklad.?zn wiazank chryzantem"],
+["Inne","torba"],
 ["Samochód","plyn.?spr spryskiw olej.silnik plyn.chlodn plyn.hamulc wycieraczk myjnia autoszamp autozap adblue odmrazacz skrobaczk zapach.sam zarowk.?h[147] opon"],
 ["Higiena i kosmetyki","papier.?velvet papier.?toal velvet bamb szampon odzywka.do mydlo pasta.do.z szczoteczk dezodorant antyperspir zel.pod krem.nivea krem.do balsam podpask tampon wkladki maszynk golenia patyczki platki.kosm chusteczk perfum pomadk"],
 ["Alkohol i tytoń","piwo wodka wino whisky papieros tyton zubr tyskie zywiec heineken"],
@@ -211,7 +213,7 @@ function parseReceipt(text,learned){
   const END=/(-?\d{1,5}\s?[,.]\s?\d\d)\s*(?:zl|pln)?\s*[a-g]?\s*$/i;
   lines.forEach((line,n)=>{
     const p=plain(line);
-    if(done&&/kaucj|but.*zwrot|puszka.*kauc/.test(p)&&!/suma|razem|lacznie|zwrot kaucji/.test(p)){const v=line.match(END);if(v&&money(v[1])>0)items.push({name:"Kaucja",g:money(v[1]),cat:"Inne"});return}
+    if(done&&/kaucj|but.*zwrot|puszka.*kauc/.test(p)&&!/suma|razem|lacznie|zwrot kaucji/.test(p)){const v=line.match(END);if(v&&money(v[1])>0)items.push({name:"Kaucja",g:money(v[1]),cat:"Kaucja"});return}
     if(done&&/^do zaplaty/.test(p)){const v=line.match(END);if(v)paid=money(v[1]);return}
     if(/^(suma|razem|do zaplaty)\b/.test(p)&&!/ptu|vat|opust|rabat/.test(p)){const v=line.match(END);if(v&&paid==null)paid=money(v[1]);done=true;return}
     if(/sprzed.*opod|sprzed.*zwol|^ptu\b|^suma ptu/.test(p)){done=true;return}

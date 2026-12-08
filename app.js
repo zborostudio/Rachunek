@@ -10,6 +10,9 @@ let names=load("names",{}),receipts=load("receipts",[]),learned=load("learned",{
 function migrate(){
   const fix=(cat,name)=>cat!=="Chemia i kosmetyki"?cat:guessCat(name,"",{})==="Higiena i kosmetyki"?"Higiena i kosmetyki":"Chemia domowa";
   receipts.forEach(r=>r.items.forEach(i=>i.cat=fix(i.cat,i.name)));
+  /* wcześniej zapisane znicze i kaucje trafiają do nowych kategorii */
+  receipts.forEach(r=>r.items.forEach(i=>{const c=guessCat(i.name,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")i.cat=c}));
+  for(const k in learned){const c=guessCat(k,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")learned[k]=c}
   for(const k in learned)learned[k]=fix(learned[k],k);
 }
 migrate();
