@@ -1,22 +1,22 @@
-const CATS=["Spożywcze","Chemia i kosmetyki","Dom i ogród","Paliwo i transport","Rachunki i opłaty","Zdrowie","Odzież","Jedzenie na mieście","Rozrywka i hobby","Elektronika","Dzieci","Zwierzęta","Alkohol i tytoń","Inne"];
+const CATS=["Spożywcze","Higiena i kosmetyki","Chemia domowa","Dom i ogród","Samochód","Paliwo i transport","Rachunki i opłaty","Zdrowie","Odzież","Jedzenie na mieście","Rozrywka i hobby","Elektronika","Dzieci","Zwierzęta","Alkohol i tytoń","Inne"];
 const plain=s=>String(s).toLowerCase().replace(/ł/g,"l").normalize("NFD").replace(/[̀-ͯ]/g,"");
 /* słowa kluczowe: dopasowanie od początku wyrazu, kolejność ma znaczenie */
 const KEYS=[
 ["Inne","torba kaucja puszka.kaucja"],
-["Paliwo i transport","plyn.?spr spryskiw"],
-["Chemia i kosmetyki","papier.?velvet papier.?toal velvet"],
+["Samochód","plyn.?spr spryskiw olej.silnik plyn.chlodn plyn.hamulc wycieraczk myjnia autoszamp autozap adblue odmrazacz skrobaczk zapach.sam zarowk.?h[147] opon"],
+["Higiena i kosmetyki","papier.?velvet papier.?toal velvet bamb szampon odzywka.do mydlo pasta.do.z szczoteczk dezodorant antyperspir zel.pod krem.nivea krem.do balsam podpask tampon wkladki maszynk golenia patyczki platki.kosm chusteczk perfum pomadk"],
 ["Alkohol i tytoń","piwo wodka wino whisky papieros tyton zubr tyskie zywiec heineken"],
 ["Zwierzęta","karma whiskas pedigree zwirek felix"],
 ["Dzieci","pieluch pampers dada zabawk"],
-["Chemia i kosmetyki","bamb szampon mydlo pasta.do proszek plyn.do plyn.d papier.toal recznik.pap domestos persil dezodorant chusteczk worki zel.pod krem.nivea"],
+["Chemia domowa","proszek plyn.do kapsulki odplam recznik.pap domestos persil ludwik worki"],
 ["Zdrowie","apap ibuprom ibuprofen witamin syrop plaster apteka"],
-["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz myjnia bilet parking"],
+["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
 ["Odzież","plecak kurtk obuwie sneaker t-shirt czapk dres skarpet koszul spodnie buty bluza majtki"],
 ["Spożywcze","jaja ogorek guma gumy papryk paprja gouda mandaryn pomaranc lody nap twarog jog skyr tost rurki owsian orkisz chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
 ];
-const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"],["Nike","nike\\.com|nike retail"]];
-const STORECAT={"Rossmann":"Chemia i kosmetyki","Hebe":"Chemia i kosmetyki","Castorama":"Dom i ogród","Leroy Merlin":"Dom i ogród","OBI":"Dom i ogród","Media Expert":"Elektronika","Pepco":"Inne"};
+const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"],["Nike","nike\\.com|nike retail"],["Inter Cars","inter cars"]];
+const STORECAT={"Rossmann":"Higiena i kosmetyki","Hebe":"Higiena i kosmetyki","Inter Cars":"Samochód","Castorama":"Dom i ogród","Leroy Merlin":"Dom i ogród","OBI":"Dom i ogród","Media Expert":"Elektronika","Pepco":"Inne"};
 const GROCERY=["Biedronka","Lidl","Kaufland","Dino","Żabka","Auchan","Carrefour","Netto","Aldi","Stokrotka","Lewiatan"];
 /* nazwa z OCR różni się o literę lub dwie od zapamiętanej */
 function near(n,dict){
@@ -93,36 +93,59 @@ function score(r){
 }
 /* tabela "Nazwa PTU Ilość x Cena Wartość" (np. e-paragon z Biedronki) */
 const ROW=/^(.*?)\s+(\d{1,3}[.,]\d{3})\s*[x×X*]{0,3}\s+(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/;
+/* kwoty po "ilość x": toleruje "5 29", "5 g9", "5.99" */
+function tailAmounts(tail){
+  const t=tail.replace(/[gq]/g,"9").replace(/[Oo]/g,"0").replace(/[lI|]/g,"1");
+  return [...t.matchAll(/(?<!\d)(\d{1,4})\s?[,. ]\s?(\d\d)(?!\d)/g)].map(m=>+m[1]*100+ +m[2]);
+}
 function parseTable(text,learned){
   const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean);
   const store=knownStore(plain(text))||(lines[0]||"").slice(0,40);
-  const items=[];let paid=null,vat=0,last=null;
-  const num=s=>money(s);
+  const items=[];let paid=null,vat=0,last=null,broke=false,wait=null;
+  /* rabat, którego wiersz z towarem zginął (zwykle na przełomie stron): cena = po rabacie + rabat */
+  const settle=()=>{
+    if(!wait)return;
+    const {off,fin}=wait;wait=null;
+    const owner=last&&!last.off&&!/kaucj/.test(plain(last.name))&&off<last.full;
+    const orphan=fin!=null&&(!owner||(broke&&last.full-off!==fin));
+    if(orphan){last={name:"",g:fin,full:fin+off,off,check:true};items.push(last);return}
+    if(!owner)return;
+    last.off=off;last.g=fin??last.full-off;
+    if(fin!=null&&fin!==last.full-off)last.check=true;
+  };
   for(const line of lines){
-    const p=plain(line);let m=line.match(ROW);
-    if(!m){const l=line.match(/^(.*?[A-Za-zĄ-ż]{3}.*?)\s+\S{0,7}\s*[x×]\s*(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/);
-      if(l)m=[line,l[1],"1.000",l[2],l[3]]}
-    if(m){
-      const qty=Number(m[2].replace(",",".")),price=num(m[3]),value=num(m[4]),calc=Math.round(qty*price);
-      const name=m[1].replace(/\s+(?:brak|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©])$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
-      last={name,g:value,full:value,off:0,fin:null,check:value!==price&&calc!==value};
-      items.push(last);continue;
+    const p=plain(line);let m;
+    const row=line.match(/^(.*?)\s+(\d{1,3}[.,]\d{3})\s*[x×X*]{0,3}\s+(.+)$/)||line.match(/^(.*?[A-Za-zĄ-ż]{3}.*?)()\s+[x×X]{1,3}\s+(\d.+)$/);
+    if(row){
+      settle();
+      const qty=Number((row[2]||"1").replace(",",".")),nums=tailAmounts(row[3]);
+      const price=nums[0],value=nums.length>1?nums.at(-1):price==null?0:Math.round(qty*price);
+      const name=row[1].replace(/\s+(?:brak|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©]c?)(\s+\d[.,]\d{3})?$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
+      last={name,g:value,full:value,off:0,check:!value||(value!==price&&Math.round(qty*price)!==value)};
+      items.push(last);broke=false;continue;
     }
-    if(/^(rabat|opust|upust|znizka)/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\s*$/))){
-      if(last){last.off+=num(m[1]);last.g=last.full-last.off}continue}
-    if(m=line.match(/^(\d+[.,]\d\d)\s*[A-G]?$/)){
-      /* cena po rabacie wydrukowana na paragonie jest kontrolą */
-      if(last&&last.off){last.fin=num(m[1]);last.check=last.fin!==last.g;last.g=last.fin}continue}
+    if(/^r.?abat|^(opust|upust|znizka)/.test(p)){settle();m=tailAmounts(line);if(m.length)wait={off:m.at(-1),fin:null};continue}
+    if(/^\d+\s?[,. ]\s?[0-9gOo]{2}\s*[A-G]?$/.test(line)){
+      /* cena po rabacie wydrukowana na paragonie */
+      if(wait){wait.fin=tailAmounts(line)[0];settle()}continue}
+    if(/strona\s*\d/.test(p)){broke=true;continue}
     if(/^\.\S/.test(line)&&last){last.name+=line;continue}
-    if(/^suma\s*pln|^do zaplaty/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\D*$/))){paid=num(m[1]);last=null;continue}
-    if(/^sprzed.*(opod|zwol)/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\s*$/))){vat+=num(m[1]);last=null;continue}
-    if(/^ptu|^suma|^karta|^gotowka/.test(p))last=null;
+    if(/^suma\s*pln|^do zaplaty/.test(p)&&(m=tailAmounts(line)).length){settle();paid=m.at(-1);last=null;continue}
+    if(/^sprzed.*(opod|zwol)/.test(p)){settle();m=tailAmounts(line);if(m.length)vat+=m.at(-1);last=null;continue}
+    if(/^ptu|^suma|^karta|^gotowka/.test(p)){settle();last=null}
   }
+  settle();
+  /* brakującą nazwę bierzemy od sąsiada o tej samej cenie przed rabatem */
+  items.forEach((i,n)=>{if(!i.name){const twin=[items[n+1],items[n-1]].find(o=>o&&o.name&&o.full===i.full);i.name=twin?twin.name:"Nieodczytana pozycja"}});
   if(paid==null&&vat)paid=vat;
-  /* gdy suma się nie zgadza, a jedna cena po rabacie przeczy rachunkowi, wybierz tę, która pasuje */
-  if(paid!=null){const diff=paid-items.reduce((a,i)=>a+i.g,0);
-    const x=diff&&items.find(i=>i.fin!=null&&i.full-i.off-i.fin===diff);
-    if(x){x.g=x.full-x.off;x.check=false}}
+  if(paid!=null){
+    let diff=paid-items.reduce((a,i)=>a+i.g,0);
+    /* jedna nieczytelna cena wynika z sumy */
+    const empty=items.filter(i=>!i.g);
+    if(empty.length===1&&diff>0){empty[0].g=diff;diff=0}
+    const x=diff&&items.find(i=>i.off&&i.full-i.off-i.g===diff);
+    if(x){x.g=x.full-x.off;x.check=false}
+  }
   return {store,date:findDate(text),paid,items:items.map(i=>({name:i.name,g:i.g,check:i.check,cat:guessCat(i.name,store,learned)}))};
 }
 function parseDocument(raw,learned){

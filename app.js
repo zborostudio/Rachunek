@@ -7,6 +7,12 @@ const validDate=s=>/^\d{4}-\d\d-\d\d$/.test(s)&&!isNaN(Date.parse(s));
 const sum=r=>r.items.reduce((a,i)=>a+i.g,0);
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 let names=load("names",{}),receipts=load("receipts",[]),learned=load("learned",{}),draft=null;
+function migrate(){
+  const fix=(cat,name)=>cat!=="Chemia i kosmetyki"?cat:guessCat(name,"",{})==="Higiena i kosmetyki"?"Higiena i kosmetyki":"Chemia domowa";
+  receipts.forEach(r=>r.items.forEach(i=>i.cat=fix(i.cat,i.name)));
+  for(const k in learned)learned[k]=fix(learned[k],k);
+}
+migrate();
 let mode="d",cursor=today().slice(0,7),picked=null;
 const COLORS=["#2f6fe0","#e07b24","#1f9d78","#b650b0","#c9a000","#8a94a3"];
 const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("names",JSON.stringify(names));return true}catch{return false}};
@@ -256,6 +262,6 @@ $("restore").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!
   try{const d=JSON.parse(await f.text());
     const good=d.receipts.filter(r=>r.id&&validDate(r.date)&&typeof r.store==="string"&&Array.isArray(r.items)&&r.items.every(i=>Number.isFinite(i.g)));
     const map=new Map(receipts.map(r=>[r.id,r]));good.forEach(r=>map.set(r.id,r));receipts=[...map.values()];Object.assign(learned,d.learned);Object.assign(names,d.names);
-    if(!persist())throw 0;render();$("bstatus").textContent=`Wczytano paragonów: ${good.length}.`}
+    migrate();if(!persist())throw 0;render();$("bstatus").textContent=`Wczytano paragonów: ${good.length}.`}
   catch{$("bstatus").textContent="To nie jest poprawny plik kopii."}};
 render();
