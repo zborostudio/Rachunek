@@ -74,8 +74,7 @@ function render(){
     del.onclick=()=>{if(!del.dataset.sure){del.dataset.sure=1;del.textContent="Na pewno usunąć?";return}receipts=receipts.filter(x=>x!==r);persist();render()};
     const twin=receipts.some(o=>o!==r&&o.date===r.date&&sum(o)===sum(r));
     return el("div",{className:"receipt"},el("details",{},el("summary",{},el("span",{className:"grow"},`${r.date} · ${r.store}`,twin?el("span",{className:"warn"}," · możliwy duplikat"):""),el("span",{className:"num"},zl(sum(r)))),
-      ...r.items.map(i=>el("div",{className:"row mut"},el("span",{className:"grow"},`${i.name} (${i.cat})`),el("span",{className:"num"},zl(i.g)))),
-      el("button",{textContent:"Popraw",onclick:()=>openDraft(structuredClone(r))})),del)}));
+      ...r.items.map(i=>el("div",{className:"row mut"},el("span",{className:"grow"},`${i.name} (${i.cat})`),el("span",{className:"num"},zl(i.g))))),el("div",{className:"col"},el("button",{textContent:"Edytuj",onclick:()=>editReceipt(r)}),del))}));
   if(!list.length)$("list").append(el("div",{className:"mut"},"Brak paragonów."));
   if(list.length>100)$("list").append(el("div",{className:"mut"},"Pokazuję 100 najnowszych. Dotknij słupka, aby zawęzić."));
 }
@@ -86,6 +85,7 @@ $("fCat").onchange=$("fStore").onchange=render;
 $("all").onclick=()=>{showAll=!showAll;$("all").textContent=showAll?"Pokaż tylko wybrany okres":"Pokaż wszystkie paragony";render()};
 
 /* formularz */
+function editReceipt(r){const d=structuredClone(r);d.items.forEach(i=>{if(!/^(różnica|pozycja)$/i.test(i.name))i.read=i.name});openDraft(d)}
 function openDraft(d){draft=d;drawDraft();$("draft").hidden=false;$("draft").scrollIntoView({behavior:"smooth"})}
 function closeDraft(){draft=null;$("draft").hidden=true}
 function drawDraft(){
@@ -96,6 +96,8 @@ function drawDraft(){
     else if(!diff)info.append(el("div",{},"✓ Zgadza się z sumą na dokumencie."));
     if(diff)info.append(el("div",{className:"warn"},`✗ Nie zgadza się: na dokumencie ${zl(draft.paid)}, różnica ${zl(diff)}.`),
       el("button",{textContent:"Dodaj różnicę jako pozycję",onclick:()=>{draft.items.push({name:"Różnica",g:diff,cat:"Inne"});drawDraft()}}));
+    for(const f of findFixes(draft,draft.raw||"",new Date()))
+      info.append(el("button",{textContent:"Asystent: "+f.label,onclick:()=>{f.run(draft);drawDraft()}}));
     if(receipts.some(r=>r.id!==draft.id&&r.date===draft.date&&sum(r)===s))info.append(el("div",{className:"warn"},"Masz już wydatek z tą datą i kwotą."))};
   const move=(n,to)=>{const [x]=draft.items.splice(n,1);draft.items.splice(to,0,x);drawDraft();
     $("draft").querySelectorAll(".item")[to].querySelector(`[data-dir="${to<n?"up":"down"}"]`).focus({preventScroll:true})};
@@ -127,7 +129,9 @@ function drawDraft(){
     cursor=r.date.slice(0,7);picked=null;closeDraft();render()};
   check();
   const ready=draft.paid!=null&&sum(draft)===draft.paid&&!draft.items.some(i=>i.check);
-  $("draft").replaceChildren(el("h2",{},ready?"✓ Suma się zgadza":"Sprawdź przed zapisem"),
+  const report=draft.notes?.length?el("div",{className:"col"},el("strong",{},"Asystent poprawił odczyt:"),...draft.notes.map(n=>el("div",{},n)),
+    el("button",{textContent:"Cofnij te poprawki",onclick:()=>{Object.assign(draft,draft.before);draft.notes=[];drawDraft()}})):"";
+  $("draft").replaceChildren(el("h2",{},draft.id?(ready?"Edycja paragonu · ✓ suma się zgadza":"Edycja paragonu"):ready?"✓ Suma się zgadza":"Sprawdź przed zapisem"),report,
     ready?el("button",{className:"primary",textContent:`Zapisz ${zl(draft.paid)}`,onclick:save}):"",toggle,viewer,
     el("div",{className:"row"},el("input",{className:"grow",value:draft.store,placeholder:"Sklep",ariaLabel:"Sklep",oninput:e=>draft.store=e.target.value}),
       el("input",{type:"date",value:draft.date,ariaLabel:"Data",onchange:e=>{draft.date=e.target.value;check()}})),
@@ -376,7 +380,11 @@ async function scan(e){
     const {r,text,note=""}=out;
     say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
     const preview=(out.images||shots).map(img=>{const k=Math.min(1,900/img.width),c=el("canvas",{width:img.width*k,height:img.height*k});c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c.toDataURL("image/jpeg",0.8)});
-    openDraft({preview,store:shops[nipOf(text)]||r.store,readStore:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]});
+    const d={preview,store:shops[nipOf(text)]||r.store,readStore:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]};
+    const before={paid:d.paid,date:d.date,items:d.items.map(i=>({...i}))};
+    d.notes=r.items.length?autoFix(d,text,new Date()):[];
+    if(d.notes.length)d.before=before;
+    openDraft(d);
   }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":err.message==="net"?"Nie udało się pobrać silnika odczytu. Sprawdź internet i spróbuj ponownie.":`Odczyt się nie udał. Szczegóły błędu: ${String(err?.message||err).slice(0,160)}`)}
   finally{inputs.forEach(i=>i.disabled=false)}
 }
@@ -384,8 +392,9 @@ $("cam").onchange=$("gal").onchange=$("pdf").onchange=scan;
 
 /* asystent */
 function answer(text){
-  const data={receipts,learned,budgets},{lines,action}=ask(text,data,new Date());
+  const data={receipts,learned,budgets},{lines,action,open=[]}=ask(text,data,new Date());
   const box=$("answer");box.hidden=false;box.replaceChildren(...lines.map(l=>el("div",{},l.charAt(0).toUpperCase()+l.slice(1))));
+  open.forEach(({r})=>box.append(el("button",{textContent:`Edytuj: ${r.date} · ${r.store}`,onclick:()=>editReceipt(r)})));
   if(action){
     const done=msg=>box.replaceChildren(el("div",{},msg));
     box.append(el("div",{className:"row"},el("button",{className:"primary",textContent:action.label,onclick:()=>{const msg=action.run();done(persist()?msg:"Brak miejsca w pamięci przeglądarki.");render()}}),

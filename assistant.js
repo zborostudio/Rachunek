@@ -71,7 +71,7 @@ function aSummary(rows,budgets,p,now){
   if(p.month)out.push(...aBudgets(rows,budgets,p));
   return out;
 }
-const A_HELP=["Zapytaj na przykład:","• Podsumuj ten miesiąc","• Ile wydałem w Biedronce w listopadzie?","• Ile poszło na paliwo w tym roku?","• Gdzie najtaniej masło?","• Ustaw budżet 3000 / budżet na paliwo 500","• Znicze to kategoria Znicze i cmentarz"];
+const A_HELP=["Zapytaj na przykład:","• Sprawdź paragony","• Podsumuj ten miesiąc","• Ile wydałem w Biedronce w listopadzie?","• Ile poszło na paliwo w tym roku?","• Gdzie najtaniej masło?","• Ustaw budżet 3000 / budżet na paliwo 500","• Znicze to kategoria Znicze i cmentarz"];
 
 function aCategory(q){return(A_CATS.find(([,re])=>new RegExp(re).test(q))||[])[0]}
 
@@ -80,6 +80,12 @@ function ask(question,data,now=new Date()){
   const q=aPlain(question).replace(/[?!]/g," ").replace(/\s+/g," ").trim();
   const rows=aRows(data.receipts),budgets=data.budgets;
   if(!q||/^(pomoc|help|co umiesz|co potrafisz)/.test(q))return{lines:A_HELP};
+
+  if(/sprawdz|bledy|czy (wszystko )?(sie )?zgadza/.test(q)&&!/budzet/.test(q)){
+    const bad=audit(data.receipts,now);
+    return{lines:bad.length?[`Do sprawdzenia: ${bad.length}.`,...bad.slice(0,6).map(b=>b.text)]:[data.receipts.length?"Sprawdziłem zapisane paragony: nie widzę błędów w sumach ani duplikatów.":"Nie ma jeszcze zapisanych paragonów."],
+      open:bad.slice(0,6)};
+  }
 
   /* nauka: "X to kategoria Y", "przenieś X do Y" */
   const teach=q.match(/^(?:zapamietaj:? (?:ze )?|przenies )?(.+?) (?:to (?:jest )?(?:kategoria )?|do kategorii |do |ma byc w (?:kategorii )?|nalezy do (?:kategorii )?)(.+)$/);
@@ -180,5 +186,94 @@ function ask(question,data,now=new Date()){
   if(cat||store||asked||/ile|wydal|poszlo|wydatk/.test(q))
     return here.length?{lines:[`${what}: ${zl(aSum(here))}.`,...(cat&&store?[]:aTop(here,cat?"store":"cat").slice(0,3).map(([k,g])=>`${k}: ${zl(g)}`))]}:none;
   return{lines:["Tego pytania nie rozumiem. Jestem prostym asystentem od Twoich wydatków.",...A_HELP]};
+}
+/* ---- kontrola odczytu ---- */
+const aAll=d=>d.items.reduce((a,i)=>a+i.g,0);
+/* ile razy kwota występuje w odczytanym tekście */
+const aSeen=(text,g)=>(text.match(new RegExp("(?<![\\d,.])"+Math.floor(Math.abs(g)/100)+" ?[.,] ?"+String(Math.abs(g)%100).padStart(2,"0")+"(?!\\d)","g"))||[]).length;
+const A_SUMLINE=/suma|razem|zaplat|sprzed|ptu|vat|platn|rozlicz|liczeni|karta|gotow|reszta|obniz|rabat|opust|upust|nip|regon/;
+
+/* lista możliwych poprawek; auto=true tylko, gdy odczytany tekst je potwierdza */
+function findFixes(d,text="",now=new Date()){
+  const out=[],lines=text.split("\n").map(l=>l.trim()).filter(Boolean),sum=aAll(d);
+  /* rok: świeży paragon odczytany jako sprzed roku */
+  if(/^\d{4}-/.test(d.date)){
+    const fixed=now.getFullYear()+d.date.slice(4),age=(now-Date.parse(d.date))/864e5,fresh=(now-Date.parse(fixed))/864e5;
+    if(age>330&&fresh>=-1&&fresh<=30)out.push({auto:!!text,kind:"date",label:`Zmień datę na ${aDay(fixed)}`,done:`Poprawiłem rok w dacie: ${aDay(d.date)} → ${aDay(fixed)}.`,run:x=>{x.date=fixed}});
+  }
+  const real=d.items.filter(i=>i.g);
+  if(!real.length)return out;
+  if(d.paid==null){
+    if(aSeen(text,sum)>=2)out.push({auto:true,kind:"paid",label:`Ustaw sumę ${zl(sum)}`,done:`Uzupełniłem sumę z paragonu: ${zl(sum)}.`,run:x=>{x.paid=sum}});
+    return out;
+  }
+  const diff=d.paid-sum;
+  if(!diff)return out;
+  const sure=aSeen(text,d.paid)>=2;
+  const price=(item,g,auto,why)=>{const n=d.items.indexOf(item),old=item.g;
+    out.push({auto:auto&&sure,kind:"price",label:`${item.name||"Pozycja"}: ${zl(old)} → ${zl(g)}`,done:`${why} ${item.name}: ${zl(old)} → ${zl(g)}.`,run:x=>{x.items[n].g=g;x.items[n].check=false}})};
+
+  /* ilość × cena z paragonu */
+  const calc=[...text.matchAll(/(\d+(?:[.,]\d{1,3})?)\s*(?:szt\.?\s*)?[x×*]\s*(\d+[.,]\d\d)/gi)].map(m=>Math.round(Number(m[1].replace(",","."))*Number(m[2].replace(",","."))*100));
+  const byCalc=real.filter(i=>!calc.includes(i.g)&&calc.includes(i.g+diff));
+  byCalc.forEach(i=>price(i,i.g+diff,byCalc.length===1,"Przeliczyłem ilość × cenę."));
+
+  /* obniżka, której kwoty nie dało się odczytać */
+  const cuts=lines.map((l,n)=>[aPlain(l),n]).filter(([l])=>/obni[zs]k|rabat|opust|upust/.test(l)&&!/suma/.test(l));
+  if(diff<0&&cuts.length&&!byCalc.length){
+    let target=real.length===1?real[0]:null;
+    if(!target&&cuts.length===1){
+      for(let n=cuts[0][1]-1;n>=Math.max(0,cuts[0][1]-3)&&!target;n--){
+        const w=aWords(lines[n]),hit=real.filter(i=>aWords(i.name)[0]?.length>=3&&w.includes(aWords(i.name)[0]));
+        if(hit.length)target=hit.at(-1);
+      }
+    }
+    if(target&&-diff<=target.g/2)price(target,target.g+diff,true,`Odjąłem obniżkę ${zl(-diff)}.`);
+  }
+
+  /* pominięta pozycja: w tekście jest linia z brakującą kwotą */
+  if(diff>0){
+    const used=real.map(i=>aWords(i.name)[0]);
+    lines.filter(l=>aSeen(l,diff)&&/[a-ząćęłńóśźż]{3}/i.test(l)&&!A_SUMLINE.test(aPlain(l))&&!used.includes(aWords(l)[0])).slice(0,2).forEach(l=>{
+      const name=l.replace(/\s+(?:[A-G]\s+)?\d+([.,]\d+)?\s*(szt\.?)?\s*[x×*].*$/i,"").replace(/\s*-?\d+[.,]\d\d\s*[A-G]?$/i,"").trim();
+      out.push({auto:false,kind:"add",label:`Dodaj pominięte: ${name} ${zl(diff)}`,done:`Dodałem ${name}.`,run:x=>{x.items.push({name,g:diff,cat:guessCat(name,x.store||"",{})})}});
+    });
+  }
+  /* pozycja policzona dwa razy */
+  if(diff<0){
+    const twin=real.find(i=>i.g===-diff&&real.some(o=>o!==i&&o.g===i.g&&aPlain(o.name)===aPlain(i.name)));
+    if(twin){const n=d.items.lastIndexOf(real.filter(o=>o.g===twin.g&&aPlain(o.name)===aPlain(twin.name)).at(-1));
+      out.push({auto:false,kind:"dup",label:`Usuń powtórzone: ${twin.name} ${zl(twin.g)}`,done:`Usunąłem powtórzenie.`,run:x=>{x.items.splice(n,1)}})}
+  }
+  /* jedna cyfra pomylona (np. 3 i 8) */
+  const SWAP={0:"89",1:"7",3:"589",5:"369",6:"58",7:"1",8:"0369",9:"0358"},guess=[];
+  real.forEach(i=>{const s=String(i.g);[...s].forEach((c,k)=>{for(const r of SWAP[c]||""){const g=Number(s.slice(0,k)+r+s.slice(k+1));if(g-i.g===diff)guess.push([i,g])}})});
+  if(guess.length<=3)guess.filter(([i])=>!out.some(f=>f.kind==="price"&&f.label.startsWith(i.name+":"))).forEach(([i,g])=>price(i,g,false,"Poprawiłem cyfrę."));
+  /* to suma została źle odczytana */
+  if(aSeen(text,sum)>=2&&!sure)out.push({auto:false,kind:"paid",label:`Suma na paragonie to ${zl(sum)}`,done:`Poprawiłem sumę na ${zl(sum)}.`,run:x=>{x.paid=sum}});
+  return out;
+}
+/* stosuje pewne poprawki i zwraca opisy tego, co zmieniło */
+function autoFix(d,text,now){
+  const notes=[];
+  for(let k=0;k<4;k++){
+    const f=findFixes(d,text,now).find(x=>x.auto);
+    if(!f)break;
+    f.run(d);notes.push(f.done);
+  }
+  return notes;
+}
+/* przegląd zapisanych paragonów */
+function audit(receipts,now=new Date()){
+  const out=[];
+  [...receipts].sort((a,b)=>b.date.localeCompare(a.date)).forEach(r=>{
+    const why=[],s=aAll(r);
+    if(r.paid!=null&&r.paid!==s)why.push(`suma pozycji ${zl(s)}, na paragonie ${zl(r.paid)}`);
+    if((now-Date.parse(r.date))<-2*864e5)why.push("data z przyszłości");
+    if(receipts.some(o=>o!==r&&o.date===r.date&&aAll(o)===s))why.push("możliwy duplikat");
+    if(r.items.some(i=>/^(różnica|pozycja)$/i.test(i.name)))why.push("pozycja bez nazwy");
+    if(why.length)out.push({r,text:`${aDay(r.date)}, ${r.store}: ${why.join("; ")}.`});
+  });
+  return out;
 }
 if(typeof module!=="undefined")module.exports={ask};
