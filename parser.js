@@ -9,10 +9,10 @@ const KEYS=[
 ["Zdrowie","apap ibuprom ibuprofen witamin syrop plaster apteka"],
 ["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz myjnia bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
-["Odzież","skarpet koszul spodnie buty bluza majtki"],
+["Odzież","plecak kurtk obuwie sneaker t-shirt czapk dres skarpet koszul spodnie buty bluza majtki"],
 ["Spożywcze","chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
 ];
-const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"]];
+const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"],["Nike","nike\\.com|nike retail"]];
 const STORECAT={"Rossmann":"Chemia i kosmetyki","Hebe":"Chemia i kosmetyki","Castorama":"Dom i ogród","Leroy Merlin":"Dom i ogród","OBI":"Dom i ogród","Media Expert":"Elektronika","Pepco":"Inne"};
 function guessCat(name,store,learned={}){
   const n=plain(name);
@@ -31,28 +31,39 @@ function fixOcr(t){
 function findDate(text){
   let m;
   if(m=text.match(/\b(20\d\d)[-./](\d\d)[-./](\d\d)\b/))return `${m[1]}-${m[2]}-${m[3]}`;
-  if(m=text.match(/\b(\d\d)[-./](\d\d)[-./](20\d\d)\b/))return `${m[3]}-${m[2]}-${m[1]}`;
+  if(m=text.match(/\b(\d{1,2})[-./](\d{1,2})[-./](20\d\d)\b/))return `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
   return null;
 }
 const knownStore=all=>(STORES.find(([,re])=>new RegExp(re).test(all))||[])[0];
 function parseInvoice(text,learned){
   const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean);
   const AMT=/-?(?<![\d,.])(?:\d{1,3}(?: \d{3})+|\d+)[,.]\d\d(?![\d%]|[,.]\d)/g;
+  const CUR=/(-?(?<![\d,.])(?:\d{1,3}(?: \d{3})+|\d+)[,.]\d\d)\s*(?:zł|zl|pln)(?![a-z])/gi;
   let store;
   {const n=lines.findIndex(l=>/^sprzedawca/.test(plain(l)));
     if(n>=0)store=lines[n].replace(/^sprzedawca\s*:?/i,"").split(/\s{2,}|nabywca/i)[0].trim()||(lines[n+1]||"").split(/\s{2,}/)[0]}
     store=(store&&knownStore(plain(store)))||store||knownStore(plain(text));
-  const dl=lines.find(l=>/data wystawienia/.test(plain(l))&&findDate(l));
-  const items=[];let paid=null,gross=null,started=false,done=false;
+  const dl=lines.find(l=>/data (wystawienia|faktury)|wystawiono|faktura z dnia/.test(plain(l))&&findDate(l));
+  const items=[];let paid=null,gross=null,started=false,done=false,pending=[];
   for(const line of lines){
-    const p=plain(line),nums=line.match(AMT)||[];
+    const p=plain(line);
+    const cur=[...line.matchAll(CUR)].map(m=>m[1]);
+    /* gdy kwoty mają "zł", inne liczby (ilość, VAT 23.00) nie są cenami */
+    const nums=cur.length?cur:(line.replace(/\s(?:23|8|5|0)[,.]00\s*%?$/,"").match(AMT)||[]);
     if(/do zaplaty|naleznosc ogolem|kwota naleznosci/.test(p)&&nums.length){paid=money(nums.at(-1));done=true;continue}
     if(/^(razem|suma|ogolem|w tym)\b/.test(p)){if(nums.length){gross=money(nums.at(-1));done=true}continue}
-    if(/nazwa.*(ilosc|cena|wartosc|brutto|netto)|^l\.?p\.?\b/.test(p)){started=true;continue}
-    if(done||nums.length<2||/zaplacono|przelew|konto|rachunek|termin|stawka/.test(p))continue;
+    if(/nazwa.*(ilosc|cena|wartosc|brutto|netto)|^l\.?p\.?\b/.test(p)){started=true;pending=[];continue}
+    if(/\bopis\b/.test(p)&&!nums.length){started=true;pending=[];continue}
+    if(done||/zaplacono|przelew|konto|rachunek bank|termin|stawka/.test(p))continue;
+    /* opis łamany na kilka linii */
+    if(!nums.length){if(started&&/[a-z]{2}/.test(p))pending.push(line);continue}
+    if(nums.length<2){pending=[];continue}
     let name=line.replace(/^\d{1,3}[.)]?\s+/,"");
     name=name.split(/\s+(?=\d+(?:[,.]\d+)?\s*(?:szt|kg|op|usl|godz|mb|m2|m|l|kpl)\b|-?\d[\d ]*[,.]\d\d|\d+\s*%|\d+\s{2,})/i)[0].replace(/\s+(szt|kg|op|usl|kpl)\.?$/i,"").trim();
-    if(!/[a-z]{2}/.test(plain(name)))continue;
+    if(pending.length)name=[...pending.slice(-2),/^[\d,.]+$/.test(name)?"":name].join(" ").trim();
+    pending=[];
+    name=name.replace(/^[A-Z]{1,4}\d{3,}(?:-\d+)?\s+/,"").replace(/\s+/g," ");
+    if(!/[a-z]{2}/.test(plain(name))||!money(nums.at(-1)))continue;
     items.push({name,g:money(nums.at(-1)),cat:guessCat(name,store,learned)});
   }
   const date=(dl&&findDate(dl))||findDate(text);
