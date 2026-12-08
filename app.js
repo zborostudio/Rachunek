@@ -7,20 +7,27 @@ const validDate=s=>/^\d{4}-\d\d-\d\d$/.test(s)&&!isNaN(Date.parse(s));
 const sum=r=>r.items.reduce((a,i)=>a+i.g,0);
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 let names=load("names",{}),receipts=load("receipts",[]),learned=load("learned",{}),draft=null;
+let shops=load("shops",{}),budgets=load("budgets",{});
 function migrate(){
   const fix=(cat,name)=>cat!=="Chemia i kosmetyki"?cat:guessCat(name,"",{})==="Higiena i kosmetyki"?"Higiena i kosmetyki":"Chemia domowa";
   receipts.forEach(r=>r.items.forEach(i=>i.cat=fix(i.cat,i.name)));
   /* wcześniej zapisane znicze i kaucje trafiają do nowych kategorii */
-  receipts.forEach(r=>r.items.forEach(i=>{const c=guessCat(i.name,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")i.cat=c}));
-  for(const k in learned){const c=guessCat(k,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")learned[k]=c}
+  if(!load("migrated",0)){
+    receipts.forEach(r=>r.items.forEach(i=>{const c=guessCat(i.name,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")i.cat=c}));
+    for(const k in learned){const c=guessCat(k,"",{});if(c==="Kaucja"||c==="Znicze i cmentarz")learned[k]=c}
+    try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("migrated","1")}catch{}
+  }
   for(const k in learned)learned[k]=fix(learned[k],k);
 }
 migrate();
 let showAll=false,mode="d",cursor=today().slice(0,7),picked=null;
 const COLORS=["#2f6fe0","#e07b24","#1f9d78","#b650b0","#c9a000","#8a94a3"];
-const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("names",JSON.stringify(names));return true}catch{return false}};
+const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("names",JSON.stringify(names));localStorage.setItem("shops",JSON.stringify(shops));localStorage.setItem("budgets",JSON.stringify(budgets));return true}catch{return false}};
 navigator.storage?.persist?.();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");
+
+/* NIP sprzedawcy z odczytanego tekstu: po nim rozpoznaję sklep następnym razem */
+const nipOf=text=>{const m=String(text||"").match(/N[I1l|]P\W{0,4}(\d(?:[- ]?\d){9})(?!\d)/i);return m?m[1].replace(/\D/g,""):null};
 
 /* wykresy */
 const year=()=>cursor.slice(0,4);
@@ -114,6 +121,9 @@ function drawDraft(){
     const r={id:draft.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6),store:draft.store.trim()||"Wydatek",date:draft.date,paid:draft.paid??null,items};
     const before=receipts;receipts=receipts.filter(x=>x.id!==r.id).concat(r);
     if(!persist()){receipts=before;info.append(el("div",{className:"warn"},"Brak miejsca w pamięci przeglądarki. Nie zapisano."));return}
+    const nip=nipOf(draft.raw);if(nip&&r.store!=="Wydatek"&&r.store!==draft.readStore){shops[nip]=r.store;persist()}
+    const month=aMonth(+r.date.slice(0,4),+r.date.slice(5,7)-1),rows=aRows(receipts);
+    $("status").className="";$("status").textContent=[`Zapisane. ${month.name}: ${zl(aSum(aIn(rows,month)))}.`,...aBudgets(rows,budgets,month)].join(" ");
     cursor=r.date.slice(0,7);picked=null;closeDraft();render()};
   check();
   const ready=draft.paid!=null&&sum(draft)===draft.paid&&!draft.items.some(i=>i.check);
@@ -159,18 +169,68 @@ function skew(src){
   for(let d=-10;d<=10;d+=0.25){const s=sharp(d);if(s>top){top=s;best=d}}
   return top>flat*1.05?best:0;
 }
+/* znajduje kartkę (największa jasna plama) i prostuje ją z perspektywy */
+function findPaper(src){
+  const w=300,h=Math.round(src.height*w/src.width),c=el("canvas",{width:w,height:h}),x=c.getContext("2d");
+  x.drawImage(src,0,0,w,h);
+  const p=x.getImageData(0,0,w,h).data,g=new Uint8Array(w*h),hist=Array(256).fill(0);
+  for(let i=0;i<w*h;i++){g[i]=(p[i*4]*3+p[i*4+1]*6+p[i*4+2])/10;hist[g[i]]++}
+  let all=hist.reduce((a,n,v)=>a+n*v,0),wb=0,sb=0,best=0,t=128;
+  for(let v=0;v<256;v++){wb+=hist[v];sb+=hist[v]*v;if(!wb||wb===w*h)continue;const d=sb/wb-(all-sb)/(w*h-wb),q=wb*(w*h-wb)*d*d;if(q>best){best=q;t=v}}
+  const seen=new Uint8Array(w*h);let top=[];
+  for(let s=0;s<w*h;s++){
+    if(seen[s]||g[s]<=t)continue;
+    const area=[s];seen[s]=1;
+    for(let k=0;k<area.length;k++){const n=area[k],i=n%w;
+      for(const m of [i?n-1:-1,i<w-1?n+1:-1,n-w,n+w])if(m>=0&&m<w*h&&!seen[m]&&g[m]>t){seen[m]=1;area.push(m)}}
+    if(area.length>top.length)top=area;
+  }
+  if(top.length<w*h*0.15||top.length>w*h*0.9)return null;
+  /* druga duża jasna plama (np. dwie strony na zrzucie): nie wolno jej obciąć */
+  const bright=hist.reduce((a,n,v)=>a+(v>t?n:0),0);
+  if(top.length<bright*0.85)return null;
+  /* rogi: skrajne punkty po przekątnych */
+  const pick=f=>{let b=null,v=-Infinity;for(const n of top){const q=[n%w,n/w|0],s=f(q[0],q[1]);if(s>v){v=s;b=q}}return b};
+  const q=[pick((a,b)=>-a-b),pick((a,b)=>a-b),pick((a,b)=>a+b),pick((a,b)=>b-a)];
+  const size=Math.abs(q.reduce((a,[x1,y1],i)=>{const [x2,y2]=q[(i+1)%4];return a+x1*y2-x2*y1},0))/2;
+  if(!size||top.length/size<0.75||top.length/size>1.15)return null;
+  /* kartka już stoi prosto: nie ma czego prostować */
+  const [tl,tr,br,bl]=q,off=Math.max(Math.abs(tl[1]-tr[1]),Math.abs(bl[1]-br[1]),Math.abs(tl[0]-bl[0]),Math.abs(tr[0]-br[0]));
+  if(off<w*0.015)return null;
+  const k=src.width/w;return q.map(([a,b])=>[a*k,b*k]);
+}
+function flatten(src){
+  const q=findPaper(src);if(!q)return null;
+  const len=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),[tl,tr,br,bl]=q;
+  let W=Math.max(len(tl,tr),len(bl,br)),H=Math.max(len(tl,bl),len(tr,br));
+  const k=Math.min(1700/W,Math.sqrt(7e6/(W*H)));W=Math.round(W*k);H=Math.round(H*k);
+  /* homografia: z prostokąta wyniku na czworokąt kartki */
+  const dx1=tr[0]-br[0],dx2=bl[0]-br[0],dx3=tl[0]-tr[0]+br[0]-bl[0],dy1=tr[1]-br[1],dy2=bl[1]-br[1],dy3=tl[1]-tr[1]+br[1]-bl[1];
+  const den=dx1*dy2-dx2*dy1,g=(dx3*dy2-dx2*dy3)/den,h=(dx1*dy3-dx3*dy1)/den;
+  const a=tr[0]-tl[0]+g*tr[0],b=bl[0]-tl[0]+h*bl[0],d=tr[1]-tl[1]+g*tr[1],e=bl[1]-tl[1]+h*bl[1];
+  const sw=src.width,sh=src.height,s=src.getContext("2d").getImageData(0,0,sw,sh).data;
+  const out=el("canvas",{width:W,height:H}),ctx=out.getContext("2d"),img=ctx.createImageData(W,H),o=img.data;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const u=x/W,v=y/H,z=g*u+h*v+1,px=Math.max(0,Math.min(sw-1.001,(a*u+b*v+tl[0])/z)),py=Math.max(0,Math.min(sh-1.001,(d*u+e*v+tl[1])/z));
+    const ix=px|0,iy=py|0,fx=px-ix,fy=py-iy,n=(iy*sw+ix)*4,m=n+sw*4,at=(y*W+x)*4;
+    for(let ch=0;ch<3;ch++)o[at+ch]=(s[n+ch]*(1-fx)+s[n+4+ch]*fx)*(1-fy)+(s[m+ch]*(1-fx)+s[m+4+ch]*fx)*fy;
+    o[at+3]=255;
+  }
+  ctx.putImageData(img,0,0);out.noCrop=true;return out;
+}
 async function loadPhoto(file){
   const bmp=await createImageBitmap(file,{imageOrientation:"from-image"});
   const k=Math.min(1,2000/bmp.width,Math.sqrt(8e6/(bmp.width*bmp.height)));
   const c=el("canvas",{width:Math.round(bmp.width*k),height:Math.round(bmp.height*k)});
   c.getContext("2d").drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
-  return straighten(c);
+  const flat=flatten(c);
+  return flat?straighten(flat):straighten(c);
 }
 function straighten(img){
   const deg=skew(img);if(Math.abs(deg)<0.4)return img;
   const c=el("canvas",{width:img.width,height:img.height}),x=c.getContext("2d");
   x.fillStyle="#000";x.fillRect(0,0,c.width,c.height);
-  x.translate(c.width/2,c.height/2);x.rotate(-deg*Math.PI/180);x.drawImage(img,-img.width/2,-img.height/2);
+  c.noCrop=img.noCrop;x.translate(c.width/2,c.height/2);x.rotate(-deg*Math.PI/180);x.drawImage(img,-img.width/2,-img.height/2);
   return c;
 }
 function prepare(img,binary){
@@ -234,7 +294,22 @@ async function readLines(worker,img,say){
 }
 /* kilka wariantów odczytu; gdy żaden nie domyka sumy, składamy wynik z ich fragmentów */
 async function ocrPages(worker,images,say){
-  const reads=[],top=[];
+  const all=[];
+  const best=await passesOcr(worker,images,say,all);
+  if(!best.r.date){
+    let date=all.find(o=>o.r.date)?.r.date;
+    /* dodatkowe próby tylko po datę */
+    for(const binary of [null,false,true]){
+      if(date)break;
+      say("Szukam daty…");await worker.setParameters({tessedit_pageseg_mode:"6"});
+      for(const img of images){date||=findDate((await worker.recognize(binary===null?img:prepare(img,binary))).data.text)}
+    }
+    if(date)best.r={...best.r,date};
+  }
+  return best;
+}
+async function passesOcr(worker,images,say,reads){
+  const top=[];
   const amounts=t=>(t.match(/\d+[,.]\d\d(?!\d)/g)||[]).length;
   const passes=[["lines"],[null,"6"],[false,"6"],[true,"6"],[false,"4"]];
   let best;
@@ -301,22 +376,35 @@ async function scan(e){
     const {r,text,note=""}=out;
     say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
     const preview=(out.images||shots).map(img=>{const k=Math.min(1,900/img.width),c=el("canvas",{width:img.width*k,height:img.height*k});c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c.toDataURL("image/jpeg",0.8)});
-    openDraft({preview,store:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]});
+    openDraft({preview,store:shops[nipOf(text)]||r.store,readStore:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]});
   }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":err.message==="net"?"Nie udało się pobrać silnika odczytu. Sprawdź internet i spróbuj ponownie.":`Odczyt się nie udał. Szczegóły błędu: ${String(err?.message||err).slice(0,160)}`)}
   finally{inputs.forEach(i=>i.disabled=false)}
 }
 $("cam").onchange=$("gal").onchange=$("pdf").onchange=scan;
 
+/* asystent */
+function answer(text){
+  const data={receipts,learned,budgets},{lines,action}=ask(text,data,new Date());
+  const box=$("answer");box.hidden=false;box.replaceChildren(...lines.map(l=>el("div",{},l.charAt(0).toUpperCase()+l.slice(1))));
+  if(action){
+    const done=msg=>box.replaceChildren(el("div",{},msg));
+    box.append(el("div",{className:"row"},el("button",{className:"primary",textContent:action.label,onclick:()=>{const msg=action.run();done(persist()?msg:"Brak miejsca w pamięci przeglądarki.");render()}}),
+      el("button",{textContent:"Nie",onclick:()=>done("Nic nie zmieniłem.")})));
+  }
+}
+$("askForm").onsubmit=e=>{e.preventDefault();$("q").blur();answer($("q").value)};
+document.querySelectorAll("#quick button").forEach(b=>b.onclick=()=>{$("q").value="";answer(b.dataset.q)});
+
 /* kopia i eksport */
 function download(name,data,type){const a=el("a",{href:URL.createObjectURL(new Blob([data],{type})),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-$("backup").onclick=()=>download(`paragony-${today()}.json`,JSON.stringify({receipts,learned,names}),"application/json");
+$("backup").onclick=()=>download(`paragony-${today()}.json`,JSON.stringify({receipts,learned,names,shops,budgets}),"application/json");
 $("csv").onclick=()=>{const q=s=>{s=String(s);if(/^[=+@\t\r]|^-(?!\d)/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
   const l=[["Data","Sklep","Pozycja","Kategoria","Kwota"]];receipts.forEach(r=>r.items.forEach(i=>l.push([r.date,r.store,i.name,i.cat,(i.g/100).toFixed(2).replace(".",",")])));
   download(`wydatki-${today()}.csv`,"﻿"+l.map(r=>r.map(q).join(";")).join("\r\n"),"text/csv")};
 $("restore").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
   try{const d=JSON.parse(await f.text());
     const good=d.receipts.filter(r=>r.id&&validDate(r.date)&&typeof r.store==="string"&&Array.isArray(r.items)&&r.items.every(i=>Number.isFinite(i.g)));
-    const map=new Map(receipts.map(r=>[r.id,r]));good.forEach(r=>map.set(r.id,r));receipts=[...map.values()];Object.assign(learned,d.learned);Object.assign(names,d.names);
+    const map=new Map(receipts.map(r=>[r.id,r]));good.forEach(r=>map.set(r.id,r));receipts=[...map.values()];Object.assign(learned,d.learned);Object.assign(names,d.names);Object.assign(shops,d.shops);Object.assign(budgets,d.budgets);
     migrate();if(!persist())throw 0;render();$("bstatus").textContent=`Wczytano paragonów: ${good.length}.`}
   catch{$("bstatus").textContent="To nie jest poprawny plik kopii."}};
 render();

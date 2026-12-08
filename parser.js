@@ -12,7 +12,7 @@ const KEYS=[
 ["Dzieci","pieluch pampers dada zabawk"],
 ["Chemia domowa","pralek pralk zmywar proszek plyn.do kapsulki odplam recznik.pap domestos persil ludwik worki"],
 ["Zdrowie","apap ibuprom ibuprofen witamin syrop plaster apteka"],
-["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz bilet parking"],
+["Paliwo i transport","verva verya diesf pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
 ["Odzież","plecak kurtk obuwie sneaker t-shirt czapk dres skarpet koszul spodnie buty bluza majtki"],
 ["Spożywcze","jaja ogorek guma gumy papryk paprja gouda mandaryn pomaranc lody nap twarog jog skyr tost rurki owsian orkisz chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
@@ -35,6 +35,7 @@ function near(n,dict){
 function guessCat(name,store,learned={}){
   const known=near(plain(name),learned);if(known)return known;
   const n=plain(String(name).replace(/([a-ząćęłńóśźż.])([A-ZĄĆĘŁŃÓŚŹŻ])/g,"$1 $2"));
+  for(const k in learned)if(k[0]==="~"&&new RegExp("(^|[^a-z0-9])"+k.slice(1).replace(/[^a-z0-9 ]/g,"")).test(n))return learned[k];
   for(const [cat,words] of KEYS)for(const w of words.split(" "))
     if(new RegExp("(^|[^a-z0-9])"+w.replace(/\./g,"[ .]*")+(w.length<4?"(?![a-z])":"")).test(n))return cat;
   return STORECAT[store]||(GROCERY.includes(store)?"Spożywcze":"Inne");
@@ -46,11 +47,14 @@ function fixOcr(t){
     .replace(/(?<![A-Za-zĄ-ż])[0-9OolI|]*\d[0-9OolI|]*(?=\s?[,.]\s?[0-9Oo]{2}(?!\d))|(?<![A-Za-zĄ-ż])[Oo](?=[,.][0-9Oo]{2}(?!\d))/g,m=>m.replace(/[Oo]/g,"0").replace(/[lI|]/g,"1"))
     .replace(/(\d) ?([,.]) ?(\d[0-9Oo]|[Oo]\d)(?![\d.,-])/g,(m,a,s,b)=>a+s+b.replace(/[Oo]/g,"0"));
 }
+/* data z przyszłości albo sprzed lat to prawie na pewno błąd odczytu */
+function plausible(d){const t=Date.parse(d),now=Date.now();return t<=now+2*864e5&&t>now-800*864e5}
 function findDate(text){
-  let m;
-  if(m=text.match(/\b(20\d\d)[-./](\d\d)[-./](\d\d)\b/))return `${m[1]}-${m[2]}-${m[3]}`;
-  if(m=text.match(/\b(\d{1,2})[-./](\d{1,2})[-./](20\d\d)\b/))return `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
-  return null;
+  const all=[...text.matchAll(/\b(?:(20\d\d)[-./](\d\d)[-./](\d\d)|(\d{1,2})[-./](\d{1,2})[-./](20\d\d))\b/g)]
+    .map(m=>m[1]?`${m[1]}-${m[2]}-${m[3]}`:`${m[6]}-${m[5].padStart(2,"0")}-${m[4].padStart(2,"0")}`);
+  const good=all.find(plausible);if(good)return good;
+  const year=new Date().getFullYear();
+  return all.map(d=>year+d.slice(4)).find(plausible)||null;
 }
 const knownStore=all=>(STORES.find(([,re])=>new RegExp(re).test(all))||[])[0];
 function parseInvoice(text,learned){
@@ -91,7 +95,7 @@ function parseInvoice(text,learned){
 function score(r,text=""){
   const s=r.items.reduce((a,i)=>a+i.g,0);
   const rows=(text.match(/\d[.,]\d{3}\s*[x×X]/g)||[]).length;
-  return (r.paid!=null&&r.items.length&&s===r.paid&&r.items.length>=rows*0.8?1000:0)+(r.paid!=null?100:0)+(r.date?20:0)+Math.min(r.items.length,60)
+  return (r.paid!=null&&r.items.length&&s===r.paid&&r.items.length>=rows*0.8?1000:0)+(r.paid!=null?100:0)+(plausible(r.date)?20:0)+Math.min(r.items.length,60)
     -(r.paid?Math.min(90,Math.abs(r.paid-s)/r.paid*90):0);
 }
 /* tabela "Nazwa PTU Ilość x Cena Wartość" (np. e-paragon z Biedronki) */
@@ -204,37 +208,57 @@ function parsePages(pages,learned){
   /* usuwamy powtórkę tylko wtedy, gdy wynik lepiej pasuje do sumy */
   return score(b.r,b.text)>score(a.r,a.text)?b:a;
 }
+/* suma: ta kwota, którą potwierdza najwięcej niezależnych linii */
+function findTotal(lines){
+  const votes=new Map();
+  const vote=(l,w)=>{const m=l.match(/(\d{1,5}\s?[,.]\s?\d\d)(?!\d)/g);if(m){const v=money(m.at(-1));if(v)votes.set(v,(votes.get(v)||0)+w)}};
+  lines.forEach((l,i)=>{const p=plain(l);
+    if(/ptu|vat|obniz|rabat|opust|upust/.test(p))return;
+    const w=/^(suma\b|do zap)/.test(p)?3:/^razem\b/.test(p)?2:/^(karta|gotowka)|roz.{0,12}platn|platnosc|sprzed.*opod|^pln\b/.test(p)?2:0;
+    if(!w)return;
+    if(/\d[,.]\s?\d\d/.test(l))vote(l,w);else if(lines[i+1]&&/^(pln)?\s*\d+[,.]\d\d\s*[a-g]?$/i.test(lines[i+1]))vote(lines[i+1],w);
+  });
+  return [...votes].sort((a,b)=>b[1]-a[1]||b[0]-a[0])[0]?.[0]??null;
+}
 function parseReceipt(text,learned){
-  const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean),all=plain(text);
-  let store=(STORES.find(([,re])=>new RegExp(re).test(all))||[])[0]||(lines[0]||"").slice(0,40);
+  const lines=text.split(/\n/).map(l=>l.trim().replace(/(\d[.,]\d\d)8$/,"$1B")).filter(Boolean),all=plain(text);
+  const fuel=/stacja paliw|pb ?9[58]|diese|verva/.test(all);
+  const store=knownStore(all)||(fuel?"Stacja paliw":(lines.find(l=>/[A-Za-zĄ-ż]{4}/.test(l))||"").slice(0,40));
   const date=findDate(text);
   const start=lines.findIndex(l=>/paragon\s*fiskalny/.test(plain(l)));
-  const items=[];let paid=null,done=false,pending="";
+  const items=[];let done=false,pending="";
+  const paid=findTotal(lines);
   const END=/(-?\d{1,5}\s?[,.]\s?\d\d)\s*(?:zl|pln)?\s*[a-g]?\s*$/i;
+  const QTY=/(\d+(?:[,.]\d+)?)\s*(?:szt\.?|kg|op\.?|l)?\s*[x*×]\s*(\d+[,.]\d\d)\s*=?$/i;
+  const calc=m=>m?Math.round(Number(m[1].replace(",","."))*money(m[2])):null;
   lines.forEach((line,n)=>{
     const p=plain(line);
     if(done&&/kaucj|but.*zwrot|puszka.*kauc/.test(p)&&!/suma|razem|lacznie|zwrot kaucji/.test(p)){const v=line.match(END);if(v&&money(v[1])>0)items.push({name:"Kaucja",g:money(v[1]),cat:"Kaucja"});return}
-    if(done&&/^do zaplaty/.test(p)){const v=line.match(END);if(v)paid=money(v[1]);return}
-    if(/^(suma|razem|do zaplaty)\b/.test(p)&&!/ptu|vat|opust|rabat/.test(p)){const v=line.match(END);if(v&&paid==null)paid=money(v[1]);done=true;return}
-    if(/sprzed.*opod|sprzed.*zwol|^ptu\b|^suma ptu/.test(p)){done=true;return}
+    if(/^suma\s*(obniz|rabat|opust|upust)/.test(p)){done=true;return}
+    if(/^(suma|razem|do zaplaty)\b|sprzed.*opod|sprzed.*zwol|^ptu\b|^kwota ptu|roz.{0,12}platn/.test(p)){done=true;return}
     if(done||n<=start)return;
     if(/karta|platnic|platnosc|gotowk|reszta|terminal|blik/.test(p)){pending="";return}
-    if(/nip|^ul\.|\d\d-\d\d\d\b|www\.|nr wydr|kasjer|^podsuma/.test(p)){pending="";return}
+    if(/nip|^ul\.|\d\d-\d\d\d\b|www\.|nr wydr|kasjer|^podsuma|regon|^bdo/.test(p)){pending="";return}
     const v=line.match(END);
-    if(!v){pending=/[a-z]{3}/.test(p)?line:"";return}
+    if(/rabat|opust|upust|znizka|obnizk/.test(p)){if(v&&items.length)items.at(-1).g-=Math.abs(money(v[1]));pending="";return}
+    /* "ilość*cena" na końcu: wartość stoi w następnej linii */
+    if(!v||QTY.test(line)){pending=/[a-z]{3}/.test(p)?line:"";return}
     let g=money(v[1]),name=line.slice(0,v.index).trim();
-    if(/rabat|opust|upust|znizka/.test(p)){if(items.length)items[items.length-1].g-=Math.abs(g);pending="";return}
-    const q=name.match(/(\d+(?:[,.]\d+)?)\s*(?:szt\.?|kg|op\.?)?\s*[x*×]\s*(\d+[,.]\d\d)\s*=?$/i);
-    const alt=q?Math.round(Number(q[1].replace(",","."))*money(q[2])):null;
-    name=name.replace(/\s*\d+(?:[,.]\d+)?\s*(?:szt\.?|kg|op\.?)?\s*[x*×]\s*\d+[,.]\d\d\s*=?$/i,"").replace(/\s+[A-G]$/,"").trim();
-    if(!/[a-z]{2}/i.test(plain(name)))name=pending;
+    let alt=calc(name.match(QTY));
+    name=name.replace(QTY,"").replace(/\s+[A-G]$/,"").trim();
+    if(!/[a-z]{2}/i.test(plain(name))){alt=alt??calc(pending.match(QTY));name=pending.replace(QTY,"")}
+    name=name.replace(/\s+CN\s?\d{6,}.*$/,"").replace(/\s+\d+[.,]\d+\s*[x*×].*$/,"").trim();
     pending="";
     if(!name||!g)return;
     items.push({name,g,alt,cat:guessCat(name,store,learned)});
   });
   /* jeśli jedna źle odczytana cena tłumaczy różnicę, popraw ją z ilości × ceny */
   if(paid!=null){const diff=paid-items.reduce((a,i)=>a+i.g,0);
-    const fix=diff&&items.find(i=>i.alt!=null&&i.alt-i.g===diff);if(fix)fix.g=fix.alt}
+    const fix=diff&&items.find(i=>i.alt!=null&&Math.abs(i.alt-i.g-diff)<=0);if(fix)fix.g=fix.alt}
+  /* linia obniżki zginęła, ale jest "Suma obniżek" i zgadza się z różnicą */
+  const dl=lines.find(l=>/^suma\s*(obniz|rabat|opust|upust)/.test(plain(l)));
+  const dm=dl&&dl.match(/(\d{1,4})\s?[,.:]\s?(\d\d)\D*$/);
+  if(dm&&paid!=null&&items.length&&items.reduce((a,i)=>a+i.g,0)-paid===+dm[1]*100+ +dm[2])items.at(-1).g-=+dm[1]*100+ +dm[2];
   items.forEach(i=>delete i.alt);
   return {store,date,paid,items};
 }

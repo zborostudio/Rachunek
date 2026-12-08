@@ -28,9 +28,10 @@ details{border-top:1px dashed var(--line);padding-top:8px}summary{display:flex;g
 .tools{grid-column:1/-1}.tools button{padding:6px 11px}
 .viewer{position:sticky;top:0;z-index:5;max-height:38vh;overflow:auto;background:var(--card);border:1px solid var(--line)}.viewer img{display:block;width:100%}
 .item{display:grid;grid-template-columns:1fr 100px;gap:6px;border-top:1px dashed var(--line);padding-top:8px}
+input,select{font-size:16px}
 pre{white-space:pre-wrap;font-size:12px}
 </style></head><body><main>
-<h1>Rachunek <small style="font-size:12px;color:var(--mut)">wersja 11</small></h1>
+<h1>Rachunek <small style="font-size:12px;color:var(--mut)">wersja 12</small></h1>
 <section>
  <div class="row">
   <label class="btn primary">Zrób zdjęcie<input id="cam" type="file" accept="image/*" capture="environment"></label>
@@ -42,6 +43,13 @@ pre{white-space:pre-wrap;font-size:12px}
  <div id="status" role="status"></div>
 </section>
 <section id="draft" hidden></section>
+<section>
+ <h2>Asystent</h2>
+ <div class="mut">Działa na tym telefonie, bez opłat. Liczy z zapisanych paragonów i zapamiętuje Twoje poprawki. Możesz dyktować mikrofonem na klawiaturze.</div>
+ <div class="row" id="quick"><button data-q="podsumuj ten miesiąc">Podsumuj miesiąc</button><button data-q="na co najwięcej">Na co najwięcej?</button><button data-q="porównaj miesiące">Porównaj</button><button data-q="pomoc">Co umiesz?</button></div>
+ <form class="row" id="askForm"><input class="grow" id="q" aria-label="Pytanie do asystenta" placeholder="np. ile na paliwo?" autocomplete="off" enterkeyhint="send"><button class="primary">Zapytaj</button></form>
+ <div class="col" id="answer" role="status" hidden></div>
+</section>
 <section>
  <h2>Wykresy</h2>
  <div class="row" id="modes"><button data-m="d">Dni</button><button data-m="m">Miesiące</button><button data-m="y">Lata</button></div>
@@ -60,5 +68,6 @@ pre{white-space:pre-wrap;font-size:12px}
 </section>
 </main>
 <script src="parser.js"></script>
+<script src="assistant.js"></script>
 <script src="app.js"></script>
 </body></html>
