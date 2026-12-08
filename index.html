@@ -23,12 +23,13 @@ button,.btn,input,select{font:inherit;color:var(--fg);background:var(--card);bor
 #chart span{display:block}#chart small{font-size:9px;color:var(--mut);height:14px;text-align:center;overflow:visible;white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
 details{border-top:1px dashed var(--line);padding-top:8px}summary{display:flex;gap:8px}
+.receipt{display:flex;gap:8px;align-items:flex-start;border-top:1px dashed var(--line);padding-top:8px}.receipt details{flex:1;min-width:0;border:0;padding:0}.receipt summary{padding:9px 0}
 .tools{grid-column:1/-1}.tools button{padding:6px 11px}
 .viewer{position:sticky;top:0;z-index:5;max-height:38vh;overflow:auto;background:var(--card);border:1px solid var(--line)}.viewer img{display:block;width:100%}
 .item{display:grid;grid-template-columns:1fr 100px;gap:6px;border-top:1px dashed var(--line);padding-top:8px}
 pre{white-space:pre-wrap;font-size:12px}
 </style></head><body><main>
-<h1>Rachunek <small style="font-size:12px;color:var(--mut)">wersja 8</small></h1>
+<h1>Rachunek <small style="font-size:12px;color:var(--mut)">wersja 9</small></h1>
 <section>
  <div class="row">
   <label class="btn primary">Zrób zdjęcie<input id="cam" type="file" accept="image/*" capture="environment"></label>
@@ -50,7 +51,7 @@ pre{white-space:pre-wrap;font-size:12px}
  <h3>Kategorie</h3><div class="col" id="cats"></div>
  <h3>Sklepy</h3><div class="col" id="stores"></div>
 </section>
-<section><h2>Paragony z wybranego okresu</h2><div class="col" id="list"></div></section>
+<section><h2>Zapisane paragony</h2><button id="all">Pokaż wszystkie paragony</button><div class="col" id="list"></div></section>
 <section><h2>Kopia danych</h2>
  <div class="mut">Dane są tylko na tym telefonie. Wyczyszczenie danych przeglądarki je usunie, więc rób kopię co jakiś czas.</div>
  <div class="row"><button id="backup">Zapisz kopię</button><button id="csv">Eksport CSV</button><label class="btn">Wczytaj kopię<input id="restore" type="file" accept=".json,application/json"></label></div>

@@ -13,7 +13,7 @@ function migrate(){
   for(const k in learned)learned[k]=fix(learned[k],k);
 }
 migrate();
-let mode="d",cursor=today().slice(0,7),picked=null;
+let showAll=false,mode="d",cursor=today().slice(0,7),picked=null;
 const COLORS=["#2f6fe0","#e07b24","#1f9d78","#b650b0","#c9a000","#8a94a3"];
 const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("names",JSON.stringify(names));return true}catch{return false}};
 navigator.storage?.persist?.();
@@ -58,13 +58,14 @@ function render(){
   $("scope").textContent=picked?bs.find(b=>b.key===picked)?.name+" (dotknij słupka ponownie, aby zobaczyć całość)":"Cały widoczny okres. Dotknij słupka, aby zawęzić.";
   $("total").textContent=zl(sel.reduce((a,x)=>a+x.g,0));
   bars($("cats"),group(sel,x=>x.cat));bars($("stores"),group(sel,x=>x.store));
-  const list=[...new Set(sel.map(x=>x.r))].sort((a,b)=>b.date.localeCompare(a.date));
+  const list=(showAll?[...receipts]:[...new Set(sel.map(x=>x.r))]).sort((a,b)=>b.date.localeCompare(a.date));
   $("list").replaceChildren(...list.slice(0,100).map(r=>{
     const del=el("button",{textContent:"Usuń"});
     del.onclick=()=>{if(!del.dataset.sure){del.dataset.sure=1;del.textContent="Na pewno usunąć?";return}receipts=receipts.filter(x=>x!==r);persist();render()};
-    return el("details",{},el("summary",{},el("span",{className:"grow"},`${r.date} · ${r.store}`),el("span",{className:"num"},zl(sum(r)))),
+    const twin=receipts.some(o=>o!==r&&o.date===r.date&&sum(o)===sum(r));
+    return el("div",{className:"receipt"},el("details",{},el("summary",{},el("span",{className:"grow"},`${r.date} · ${r.store}`,twin?el("span",{className:"warn"}," · możliwy duplikat"):""),el("span",{className:"num"},zl(sum(r)))),
       ...r.items.map(i=>el("div",{className:"row mut"},el("span",{className:"grow"},`${i.name} (${i.cat})`),el("span",{className:"num"},zl(i.g)))),
-      el("div",{className:"row"},el("button",{textContent:"Popraw",onclick:()=>openDraft(structuredClone(r))}),del))}));
+      el("button",{textContent:"Popraw",onclick:()=>openDraft(structuredClone(r))})),del)}));
   if(!list.length)$("list").append(el("div",{className:"mut"},"Brak paragonów."));
   if(list.length>100)$("list").append(el("div",{className:"mut"},"Pokazuję 100 najnowszych. Dotknij słupka, aby zawęzić."));
 }
@@ -72,6 +73,7 @@ document.querySelectorAll("#modes button").forEach(b=>b.onclick=()=>{mode=b.data
 function move(n){let [y,m]=cursor.split("-").map(Number);const t=y*12+m-1+(mode==="d"?n:n*12);cursor=Math.floor(t/12)+"-"+String(t%12+1).padStart(2,"0");picked=null;render()}
 $("prev").onclick=()=>move(-1);$("next").onclick=()=>move(1);
 $("fCat").onchange=$("fStore").onchange=render;
+$("all").onclick=()=>{showAll=!showAll;$("all").textContent=showAll?"Pokaż tylko wybrany okres":"Pokaż wszystkie paragony";render()};
 
 /* formularz */
 function openDraft(d){draft=d;drawDraft();$("draft").hidden=false;$("draft").scrollIntoView({behavior:"smooth"})}
@@ -101,6 +103,9 @@ function drawDraft(){
   const viewer=draft.preview?.length?el("div",{className:"viewer",hidden:!draft.show},...draft.preview.map((src,n)=>el("img",{src,alt:`Dokument, strona ${n+1}`}))):"";
   const toggle=viewer?el("button",{textContent:draft.show?"Ukryj dokument":"Pokaż dokument",onclick:()=>{draft.show=!draft.show;viewer.hidden=!draft.show;toggle.textContent=draft.show?"Ukryj dokument":"Pokaż dokument"}}):"";
   const save=()=>{
+    if(!draft.dupOk&&receipts.some(r=>r.id!==draft.id&&r.date===draft.date&&sum(r)===sum(draft))){
+      draft.dupOk=true;info.append(el("div",{className:"warn"},"Ten paragon chyba już jest zapisany (ta sama data i kwota). Dotknij „Zapisz” jeszcze raz, jeśli to inny zakup."));
+      info.scrollIntoView({block:"center",behavior:"smooth"});return}
     const items=draft.items.filter(i=>i.g).map(i=>{const name=i.name.trim()||"Pozycja";if(i.read&&name!==i.read)names[plain(i.read)]=name;if(i.touched)learned[plain(name)]=i.cat;return{name,g:i.g,cat:i.cat}});
     if(!items.length||!validDate(draft.date)){info.append(el("div",{className:"warn"},"Podaj datę i co najmniej jedną pozycję z ceną."));return}
     const r={id:draft.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6),store:draft.store.trim()||"Wydatek",date:draft.date,paid:draft.paid??null,items};
@@ -150,6 +155,13 @@ function skew(src){
   let best=0,top=sharp(0);const flat=top;
   for(let d=-10;d<=10;d+=0.25){const s=sharp(d);if(s>top){top=s;best=d}}
   return top>flat*1.05?best:0;
+}
+async function loadPhoto(file){
+  const bmp=await createImageBitmap(file,{imageOrientation:"from-image"});
+  const k=Math.min(1,2000/bmp.width,Math.sqrt(8e6/(bmp.width*bmp.height)));
+  const c=el("canvas",{width:Math.round(bmp.width*k),height:Math.round(bmp.height*k)});
+  c.getContext("2d").drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
+  return straighten(c);
 }
 function straighten(img){
   const deg=skew(img);if(Math.abs(deg)<0.4)return img;
@@ -238,7 +250,7 @@ async function scan(e){
     let out,shots=[];
     if(files[0].type==="application/pdf"||/\.pdf$/i.test(files[0].name))out=await readPdf(files[0],say);
     else{
-      const images=[];for(const f of files)images.push(straighten(await createImageBitmap(f,{imageOrientation:"from-image"})));
+      const images=[];for(const f of files)images.push(await loadPhoto(f));
       shots=images;
       const worker=await startOcr();
       try{out=await ocrPages(worker,images,say)}finally{await worker.terminate()}
@@ -247,7 +259,7 @@ async function scan(e){
     say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
     const preview=(out.images||shots).map(img=>{const k=Math.min(1,900/img.width),c=el("canvas",{width:img.width*k,height:img.height*k});c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c.toDataURL("image/jpeg",0.8)});
     openDraft({preview,store:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]});
-  }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":"Odczyt się nie udał. Przy pierwszym użyciu włącz internet i spróbuj ponownie.")}
+  }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":err.message==="net"?"Nie udało się pobrać silnika odczytu. Sprawdź internet i spróbuj ponownie.":`Odczyt się nie udał. Szczegóły błędu: ${String(err?.message||err).slice(0,160)}`)}
   finally{inputs.forEach(i=>i.disabled=false)}
 }
 $("cam").onchange=$("gal").onchange=$("pdf").onchange=scan;
