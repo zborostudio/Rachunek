@@ -3,6 +3,8 @@ const plain=s=>String(s).toLowerCase().replace(/ł/g,"l").normalize("NFD").repla
 /* słowa kluczowe: dopasowanie od początku wyrazu, kolejność ma znaczenie */
 const KEYS=[
 ["Inne","torba kaucja puszka.kaucja"],
+["Paliwo i transport","plyn.?spr spryskiw"],
+["Chemia i kosmetyki","papier.?velvet papier.?toal velvet"],
 ["Alkohol i tytoń","piwo wodka wino whisky papieros tyton zubr tyskie zywiec heineken"],
 ["Zwierzęta","karma whiskas pedigree zwirek felix"],
 ["Dzieci","pieluch pampers dada zabawk"],
@@ -11,16 +13,29 @@ const KEYS=[
 ["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz myjnia bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
 ["Odzież","plecak kurtk obuwie sneaker t-shirt czapk dres skarpet koszul spodnie buty bluza majtki"],
-["Spożywcze","mandaryn pomaranc lody nap twarog jog skyr tost rurki owsian orkisz chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
+["Spożywcze","jaja ogorek guma gumy papryk paprja gouda mandaryn pomaranc lody nap twarog jog skyr tost rurki owsian orkisz chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
 ];
 const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"],["Nike","nike\\.com|nike retail"]];
 const STORECAT={"Rossmann":"Chemia i kosmetyki","Hebe":"Chemia i kosmetyki","Castorama":"Dom i ogród","Leroy Merlin":"Dom i ogród","OBI":"Dom i ogród","Media Expert":"Elektronika","Pepco":"Inne"};
+const GROCERY=["Biedronka","Lidl","Kaufland","Dino","Żabka","Auchan","Carrefour","Netto","Aldi","Stokrotka","Lewiatan"];
+/* nazwa z OCR różni się o literę lub dwie od zapamiętanej */
+function near(n,dict){
+  if(dict[n]!=null)return dict[n];
+  if(n.length<8)return;
+  const max=n.length>=14?2:1;
+  for(const k in dict){
+    if(Math.abs(k.length-n.length)>max)continue;
+    let row=[...Array(k.length+1).keys()];
+    for(let i=1;i<=n.length;i++){let d=row[0];row[0]=i;for(let j=1;j<=k.length;j++){const t=row[j];row[j]=Math.min(t+1,row[j-1]+1,d+(n[i-1]===k[j-1]?0:1));d=t}}
+    if(row[k.length]<=max&&(n.match(/\d+/g)||[]).join()===(k.match(/\d+/g)||[]).join())return dict[k];
+  }
+}
 function guessCat(name,store,learned={}){
-  if(learned[plain(name)])return learned[plain(name)];
+  const known=near(plain(name),learned);if(known)return known;
   const n=plain(String(name).replace(/([a-ząćęłńóśźż.])([A-ZĄĆĘŁŃÓŚŹŻ])/g,"$1 $2"));
   for(const [cat,words] of KEYS)for(const w of words.split(" "))
     if(new RegExp("(^|[^a-z0-9])"+w.replace(/\./g,"[ .]*")+(w.length<4?"(?![a-z])":"")).test(n))return cat;
-  return STORECAT[store]||"Inne";
+  return STORECAT[store]||(GROCERY.includes(store)?"Spożywcze":"Inne");
 }
 const money=s=>Math.round(Number(s.replace(/\s/g,"").replace(",","."))*100);
 /* typowe pomyłki OCR w kwotach: "5, 49", "5 .49", "O,99", "1O,50" */
@@ -120,8 +135,40 @@ function trimOverlap(a,b){
   const sig=t=>t.split(/\n/).map((l,i)=>({i,s:(l.match(/\d+[.,]\d\d(?!\d)/g)||[]).join("|")})).filter(x=>x.s);
   const x=sig(a),y=sig(b);
   for(let k=Math.min(x.length,y.length,20);k>=3;k--)
-    if(x.slice(-k).every((l,i)=>l.s===y[i].s))return b.split(/\n/).slice(y[k-1].i+1).join("\n");
+    if(x.slice(-k).filter((l,i)=>l.s===y[i].s).length>=Math.max(3,Math.ceil(k*0.75)))return b.split(/\n/).slice(y[k-1].i+1).join("\n");
   return b;
+}
+/* uzgadnia kilka odczytów: bierze z innych tylko te fragmenty, które domykają sumę */
+function reconcile(base,others){
+  const total=l=>l.reduce((a,i)=>a+i.g,0);
+  const diff=base.paid==null?0:base.paid-total(base.items);
+  if(!diff)return base;
+  const A=base.items,options=[],seen=new Set();
+  for(const o of others){
+    const B=o.items,L=Array.from({length:A.length+1},()=>Array(B.length+1).fill(0));
+    for(let i=A.length-1;i>=0;i--)for(let j=B.length-1;j>=0;j--)L[i][j]=A[i].g===B[j].g?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+    let i=0,j=0,a=0,b=0;
+    const gap=()=>{
+      const add=B.slice(b,j),delta=total(add)-total(A.slice(a,i)),key=a+":"+i+":"+add.map(x=>x.g);
+      if(delta&&!seen.has(key)){seen.add(key);options.push({from:a,to:i,add,delta})}};
+    while(i<A.length&&j<B.length){
+      if(A[i].g===B[j].g){gap();i++;j++;a=i;b=j}else if(L[i+1][j]>=L[i][j+1])i++;else j++}
+    i=A.length;j=B.length;gap();
+  }
+  let found=null,steps=0;
+  const search=(start,left,chosen)=>{
+    if(found||++steps>20000)return;
+    if(!left){found=chosen;return}
+    if(chosen.length>=4)return;
+    for(let n=start;n<options.length;n++){const o=options[n];
+      if(chosen.some(c=>o.from<=c.to&&c.from<=o.to))continue;
+      search(n+1,left-o.delta,[...chosen,o])}
+  };
+  search(0,diff,[]);
+  if(!found)return base;
+  const items=[...A];
+  for(const c of found.sort((x,y)=>y.from-x.from))items.splice(c.from,c.to-c.from,...c.add.map(i=>({...i,check:true})));
+  return {...base,items};
 }
 function parsePages(pages,learned){
   const end=t=>/suma\s*pln|do zap/i.test(t)?1:0;
@@ -164,4 +211,4 @@ function parseReceipt(text,learned){
   items.forEach(i=>delete i.alt);
   return {store,date,paid,items};
 }
-if(typeof module!=="undefined")module.exports={parsePages,parseDocument,score,parseReceipt,guessCat};
+if(typeof module!=="undefined")module.exports={reconcile,parsePages,parseDocument,score,parseReceipt,guessCat};

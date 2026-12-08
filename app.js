@@ -6,10 +6,10 @@ const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4)
 const validDate=s=>/^\d{4}-\d\d-\d\d$/.test(s)&&!isNaN(Date.parse(s));
 const sum=r=>r.items.reduce((a,i)=>a+i.g,0);
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
-let receipts=load("receipts",[]),learned=load("learned",{}),draft=null;
+let names=load("names",{}),receipts=load("receipts",[]),learned=load("learned",{}),draft=null;
 let mode="d",cursor=today().slice(0,7),picked=null;
 const COLORS=["#2f6fe0","#e07b24","#1f9d78","#b650b0","#c9a000","#8a94a3"];
-const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));return true}catch{return false}};
+const persist=()=>{try{localStorage.setItem("receipts",JSON.stringify(receipts));localStorage.setItem("learned",JSON.stringify(learned));localStorage.setItem("names",JSON.stringify(names));return true}catch{return false}};
 navigator.storage?.persist?.();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");
 
@@ -79,20 +79,32 @@ function drawDraft(){
     if(diff)info.append(el("div",{className:"warn"},`✗ Nie zgadza się: na dokumencie ${zl(draft.paid)}, różnica ${zl(diff)}.`),
       el("button",{textContent:"Dodaj różnicę jako pozycję",onclick:()=>{draft.items.push({name:"Różnica",g:diff,cat:"Inne"});drawDraft()}}));
     if(receipts.some(r=>r.id!==draft.id&&r.date===draft.date&&sum(r)===s))info.append(el("div",{className:"warn"},"Masz już wydatek z tą datą i kwotą."))};
+  const move=(n,to)=>{const [x]=draft.items.splice(n,1);draft.items.splice(to,0,x);drawDraft();
+    $("draft").querySelectorAll(".item")[to].querySelector(`[data-dir="${to<n?"up":"down"}"]`).focus({preventScroll:true})};
   const rows=draft.items.map((i,n)=>{
     const s=el("select",{ariaLabel:"Kategoria",onchange:e=>{i.cat=e.target.value;i.touched=true}},...CATS.map(c=>el("option",{value:c},c)));s.value=i.cat;
-    return el("div",{className:"item"},i.check?el("div",{className:"warn",style:"grid-column:1/-1"},"⚠ Sprawdź tę cenę"):"",el("input",{value:i.name,placeholder:"Nazwa",ariaLabel:"Nazwa",oninput:e=>i.name=e.target.value}),
-      el("input",{value:i.g?(i.g/100).toFixed(2).replace(".",","):"",placeholder:"0,00",ariaLabel:"Cena",inputMode:"decimal",oninput:e=>{i.g=gr(e.target.value);check()}}),
-      s,el("button",{textContent:"Usuń",onclick:()=>{draft.items.splice(n,1);drawDraft()}}))});
+    const up=el("button",{textContent:"↑",ariaLabel:"Przesuń wyżej",disabled:!n,onclick:()=>move(n,n-1)});up.dataset.dir="up";
+    const down=el("button",{textContent:"↓",ariaLabel:"Przesuń niżej",disabled:n===draft.items.length-1,onclick:()=>move(n,n+1)});down.dataset.dir="down";
+    return el("div",{className:"item"},
+      el("div",{className:"row tools"},el("strong",{className:"grow"},`${n+1}.`,i.check?el("span",{className:"warn"}," ⚠ sprawdź cenę"):""),up,down,
+        el("button",{textContent:"+ pod",ariaLabel:"Wstaw pozycję poniżej",onclick:()=>{draft.items.splice(n+1,0,{name:"",g:0,cat:i.cat});drawDraft()}}),
+        el("button",{textContent:"Usuń",onclick:()=>{draft.items.splice(n,1);drawDraft()}})),
+      el("input",{value:i.name,placeholder:"Nazwa",ariaLabel:"Nazwa",oninput:e=>i.name=e.target.value}),
+      el("input",{value:i.g?(i.g/100).toFixed(2).replace(".",","):"",placeholder:"0,00",ariaLabel:"Cena",inputMode:"decimal",oninput:e=>{i.g=gr(e.target.value);i.check=false;check()}}),
+      s)});
+  const viewer=draft.preview?.length?el("div",{className:"viewer",hidden:!draft.show},...draft.preview.map((src,n)=>el("img",{src,alt:`Dokument, strona ${n+1}`}))):"";
+  const toggle=viewer?el("button",{textContent:draft.show?"Ukryj dokument":"Pokaż dokument",onclick:()=>{draft.show=!draft.show;viewer.hidden=!draft.show;toggle.textContent=draft.show?"Ukryj dokument":"Pokaż dokument"}}):"";
   const save=()=>{
-    const items=draft.items.filter(i=>i.g).map(i=>{const name=i.name.trim()||"Pozycja";if(i.touched)learned[plain(name)]=i.cat;return{name,g:i.g,cat:i.cat}});
+    const items=draft.items.filter(i=>i.g).map(i=>{const name=i.name.trim()||"Pozycja";if(i.read&&name!==i.read)names[plain(i.read)]=name;if(i.touched)learned[plain(name)]=i.cat;return{name,g:i.g,cat:i.cat}});
     if(!items.length||!validDate(draft.date)){info.append(el("div",{className:"warn"},"Podaj datę i co najmniej jedną pozycję z ceną."));return}
     const r={id:draft.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6),store:draft.store.trim()||"Wydatek",date:draft.date,paid:draft.paid??null,items};
     const before=receipts;receipts=receipts.filter(x=>x.id!==r.id).concat(r);
     if(!persist()){receipts=before;info.append(el("div",{className:"warn"},"Brak miejsca w pamięci przeglądarki. Nie zapisano."));return}
     cursor=r.date.slice(0,7);picked=null;closeDraft();render()};
   check();
-  $("draft").replaceChildren(el("h2",{},"Sprawdź przed zapisem"),
+  const ready=draft.paid!=null&&sum(draft)===draft.paid&&!draft.items.some(i=>i.check);
+  $("draft").replaceChildren(el("h2",{},ready?"✓ Suma się zgadza":"Sprawdź przed zapisem"),
+    ready?el("button",{className:"primary",textContent:`Zapisz ${zl(draft.paid)}`,onclick:save}):"",toggle,viewer,
     el("div",{className:"row"},el("input",{className:"grow",value:draft.store,placeholder:"Sklep",ariaLabel:"Sklep",oninput:e=>draft.store=e.target.value}),
       el("input",{type:"date",value:draft.date,ariaLabel:"Data",onchange:e=>{draft.date=e.target.value;check()}})),
     el("label",{className:"row"},el("span",{className:"grow"},"Suma na dokumencie"),el("input",{value:draft.paid!=null?(draft.paid/100).toFixed(2).replace(".",","):"",inputMode:"decimal",placeholder:"0,00",oninput:e=>{draft.paid=e.target.value.trim()?gr(e.target.value):null;check()}})),
@@ -116,6 +128,29 @@ function paperBox(src){
     return b-a>len*0.3?[Math.max(0,a-4)/len,Math.min(len,b+4)/len]:[0,1]};
   const [l,r]=range(c.width,c.height,(i,j)=>j*c.width+i),[u,d]=range(c.height,c.width,(i,j)=>i*c.width+j);
   return [l*src.width,u*src.height,(r-l)*src.width,(d-u)*src.height];
+}
+/* kąt przechyłu: przy dobrym kącie wiersze tekstu dają najostrzejszy profil */
+function skew(src){
+  const w=500,h=Math.round(src.height*w/src.width),c=el("canvas",{width:w,height:h}),x=c.getContext("2d");
+  x.drawImage(src,0,0,w,h);
+  const p=x.getImageData(0,0,w,h).data,g=new Float32Array(w*h),pts=[];
+  for(let i=0;i<w*h;i++)g[i]=(p[i*4]*3+p[i*4+1]*6+p[i*4+2])/10;
+  for(let y=4;y<h-4;y++)for(let i=4;i<w-4;i++){const n=y*w+i;
+    if(g[n]<(g[n-4]+g[n+4]+g[n-4*w]+g[n+4*w])/4-25)pts.push(i,y)}
+  if(pts.length<400)return 0;
+  const sharp=deg=>{const t=Math.tan(deg*Math.PI/180),bins=new Float64Array(h+2*w);
+    for(let k=0;k<pts.length;k+=2)bins[Math.round(pts[k+1]-pts[k]*t)+w]++;
+    let s=0;for(const v of bins)s+=v*v;return s};
+  let best=0,top=sharp(0);const flat=top;
+  for(let d=-10;d<=10;d+=0.25){const s=sharp(d);if(s>top){top=s;best=d}}
+  return top>flat*1.05?best:0;
+}
+function straighten(img){
+  const deg=skew(img);if(Math.abs(deg)<0.4)return img;
+  const c=el("canvas",{width:img.width,height:img.height}),x=c.getContext("2d");
+  x.fillStyle="#000";x.fillRect(0,0,c.width,c.height);
+  x.translate(c.width/2,c.height/2);x.rotate(-deg*Math.PI/180);x.drawImage(img,-img.width/2,-img.height/2);
+  return c;
 }
 function prepare(img,binary){
   const [sx,sy,sw,sh]=img.noCrop?[0,0,img.width,img.height]:paperBox(img);
@@ -142,20 +177,26 @@ async function startOcr(){
   await w.setParameters({preserve_interword_spaces:"1",user_defined_dpi:"300"});
   return w;
 }
-/* dwa warianty obróbki, wygrywa ten, który lepiej się zgadza */
+/* kilka wariantów odczytu; gdy żaden nie domyka sumy, składamy wynik z ich fragmentów */
 async function ocrPages(worker,images,say){
-  let best;const top=[];
+  const reads=[],top=[];
   const amounts=t=>(t.match(/\d+[,.]\d\d(?!\d)/g)||[]).length;
-  for(const [n,binary] of [null,false,true].entries()){
+  const passes=[[null,"6"],[false,"6"],[true,"6"],[false,"4"]];
+  let best;
+  for(const [n,[binary,psm]] of passes.entries()){
     const pages=[];
     for(const [i,img] of images.entries()){
-      say(`Czytam… próba ${n+1} z 3, strona ${i+1} z ${images.length}`);
-      await worker.setParameters({tessedit_pageseg_mode:"6"});
+      say(`Czytam… próba ${n+1}, strona ${i+1} z ${images.length}`);
+      await worker.setParameters({tessedit_pageseg_mode:psm});
       pages.push((await worker.recognize(binary===null?img:prepare(img,binary))).data.text);
     }
     pages.forEach((t,i)=>{if(top[i]==null||amounts(t)>amounts(top[i]))top[i]=t});
-    for(const set of [pages,top]){const out=parsePages(set,learned),s=score(out.r);if(!best||s>best.s)best={...out,s}}
+    for(const set of [pages,top]){const out=parsePages(set,learned);reads.push({...out,s:score(out.r)})}
+    reads.sort((a,b)=>b.s-a.s);best=reads[0];
     if(best.s>=1000)break;
+    /* po dwóch próbach można już porównywać */
+    if(n){for(const base of reads.slice(0,3)){const r=reconcile(base.r,reads.filter(o=>o!==base).map(o=>o.r)),s=score(r);
+      if(s>=1000)return{...base,r,s}}}
   }
   return best;
 }
@@ -172,7 +213,7 @@ async function readPdf(file,say){
   for(let n=1;n<=pages;n++){const page=await doc.getPage(n),v=page.getViewport({scale:1}),vp=page.getViewport({scale:1800/v.width});
     const c=el("canvas",{width:vp.width,height:vp.height});c.noCrop=true;await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;images.push(c)}
   const worker=await startOcr();
-  try{return{...await ocrPages(worker,images,say),note}}finally{await worker.terminate()}
+  try{return{...await ocrPages(worker,images,say),note,images}}finally{await worker.terminate()}
 }
 function pageText(items){
   const rows=[];
@@ -188,16 +229,18 @@ async function scan(e){
   st.className="";say("Przygotowuję odczyt (za pierwszym razem potrzebny internet)…");
   inputs.forEach(i=>i.disabled=true);
   try{
-    let out;
+    let out,shots=[];
     if(files[0].type==="application/pdf"||/\.pdf$/i.test(files[0].name))out=await readPdf(files[0],say);
     else{
-      const images=[];for(const f of files)images.push(await createImageBitmap(f,{imageOrientation:"from-image"}));
+      const images=[];for(const f of files)images.push(straighten(await createImageBitmap(f,{imageOrientation:"from-image"})));
+      shots=images;
       const worker=await startOcr();
       try{out=await ocrPages(worker,images,say)}finally{await worker.terminate()}
     }
     const {r,text,note=""}=out;
     say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
-    openDraft({store:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items:[{name:"",g:r.paid||0,cat:"Inne"}]});
+    const preview=(out.images||shots).map(img=>{const k=Math.min(1,900/img.width),c=el("canvas",{width:img.width*k,height:img.height*k});c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c.toDataURL("image/jpeg",0.8)});
+    openDraft({preview,store:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]});
   }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":"Odczyt się nie udał. Przy pierwszym użyciu włącz internet i spróbuj ponownie.")}
   finally{inputs.forEach(i=>i.disabled=false)}
 }
@@ -205,14 +248,14 @@ $("cam").onchange=$("gal").onchange=$("pdf").onchange=scan;
 
 /* kopia i eksport */
 function download(name,data,type){const a=el("a",{href:URL.createObjectURL(new Blob([data],{type})),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-$("backup").onclick=()=>download(`paragony-${today()}.json`,JSON.stringify({receipts,learned}),"application/json");
+$("backup").onclick=()=>download(`paragony-${today()}.json`,JSON.stringify({receipts,learned,names}),"application/json");
 $("csv").onclick=()=>{const q=s=>{s=String(s);if(/^[=+@\t\r]|^-(?!\d)/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
   const l=[["Data","Sklep","Pozycja","Kategoria","Kwota"]];receipts.forEach(r=>r.items.forEach(i=>l.push([r.date,r.store,i.name,i.cat,(i.g/100).toFixed(2).replace(".",",")])));
   download(`wydatki-${today()}.csv`,"﻿"+l.map(r=>r.map(q).join(";")).join("\r\n"),"text/csv")};
 $("restore").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
   try{const d=JSON.parse(await f.text());
     const good=d.receipts.filter(r=>r.id&&validDate(r.date)&&typeof r.store==="string"&&Array.isArray(r.items)&&r.items.every(i=>Number.isFinite(i.g)));
-    const map=new Map(receipts.map(r=>[r.id,r]));good.forEach(r=>map.set(r.id,r));receipts=[...map.values()];Object.assign(learned,d.learned);
+    const map=new Map(receipts.map(r=>[r.id,r]));good.forEach(r=>map.set(r.id,r));receipts=[...map.values()];Object.assign(learned,d.learned);Object.assign(names,d.names);
     if(!persist())throw 0;render();$("bstatus").textContent=`Wczytano paragonów: ${good.length}.`}
   catch{$("bstatus").textContent="To nie jest poprawny plik kopii."}};
 render();
