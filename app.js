@@ -74,12 +74,14 @@ function drawDraft(){
   const info=el("div");
   const check=()=>{const s=sum(draft);info.replaceChildren(el("div",{},"Suma pozycji: "+zl(s)));
     const diff=draft.paid!=null?draft.paid-s:0;
-    if(diff)info.append(el("div",{className:"warn"},`Na paragonie jest ${zl(draft.paid)}, różnica ${zl(diff)}. Sprawdź pozycje.`),
+    if(draft.paid==null)info.append(el("div",{className:"warn"},"Nie sprawdzono: wpisz sumę z paragonu w polu wyżej."));
+    else if(!diff)info.append(el("div",{},"✓ Zgadza się z sumą na dokumencie."));
+    if(diff)info.append(el("div",{className:"warn"},`✗ Nie zgadza się: na dokumencie ${zl(draft.paid)}, różnica ${zl(diff)}.`),
       el("button",{textContent:"Dodaj różnicę jako pozycję",onclick:()=>{draft.items.push({name:"Różnica",g:diff,cat:"Inne"});drawDraft()}}));
     if(receipts.some(r=>r.id!==draft.id&&r.date===draft.date&&sum(r)===s))info.append(el("div",{className:"warn"},"Masz już wydatek z tą datą i kwotą."))};
   const rows=draft.items.map((i,n)=>{
     const s=el("select",{ariaLabel:"Kategoria",onchange:e=>{i.cat=e.target.value;i.touched=true}},...CATS.map(c=>el("option",{value:c},c)));s.value=i.cat;
-    return el("div",{className:"item"},el("input",{value:i.name,placeholder:"Nazwa",ariaLabel:"Nazwa",oninput:e=>i.name=e.target.value}),
+    return el("div",{className:"item"},i.check?el("div",{className:"warn",style:"grid-column:1/-1"},"⚠ Sprawdź tę cenę"):"",el("input",{value:i.name,placeholder:"Nazwa",ariaLabel:"Nazwa",oninput:e=>i.name=e.target.value}),
       el("input",{value:i.g?(i.g/100).toFixed(2).replace(".",","):"",placeholder:"0,00",ariaLabel:"Cena",inputMode:"decimal",oninput:e=>{i.g=gr(e.target.value);check()}}),
       s,el("button",{textContent:"Usuń",onclick:()=>{draft.items.splice(n,1);drawDraft()}}))});
   const save=()=>{
@@ -93,6 +95,7 @@ function drawDraft(){
   $("draft").replaceChildren(el("h2",{},"Sprawdź przed zapisem"),
     el("div",{className:"row"},el("input",{className:"grow",value:draft.store,placeholder:"Sklep",ariaLabel:"Sklep",oninput:e=>draft.store=e.target.value}),
       el("input",{type:"date",value:draft.date,ariaLabel:"Data",onchange:e=>{draft.date=e.target.value;check()}})),
+    el("label",{className:"row"},el("span",{className:"grow"},"Suma na dokumencie"),el("input",{value:draft.paid!=null?(draft.paid/100).toFixed(2).replace(".",","):"",inputMode:"decimal",placeholder:"0,00",oninput:e=>{draft.paid=e.target.value.trim()?gr(e.target.value):null;check()}})),
     ...rows,el("button",{textContent:"Dodaj pozycję",onclick:()=>{draft.items.push({name:"",g:0,cat:"Inne"});drawDraft()}}),info,
     el("div",{className:"row"},el("button",{className:"primary",textContent:"Zapisz",onclick:save}),el("button",{textContent:"Anuluj",onclick:closeDraft})),
     draft.raw?el("details",{},el("summary",{},"Odczytany tekst"),el("pre",{},draft.raw)):"");
@@ -142,15 +145,15 @@ async function startOcr(){
 /* dwa warianty obróbki, wygrywa ten, który lepiej się zgadza */
 async function ocrPages(worker,images,say){
   let best;
-  for(const [n,binary] of [false,true].entries()){
-    let text="";
+  for(const [n,binary] of [null,false,true].entries()){
+    const pages=[];
     for(const [i,img] of images.entries()){
-      say(`Czytam… próba ${n+1} z 2, strona ${i+1} z ${images.length}`);
-      await worker.setParameters({tessedit_pageseg_mode:"4"});
-      text+=(await worker.recognize(prepare(img,binary))).data.text+"\n";
+      say(`Czytam… próba ${n+1} z 3, strona ${i+1} z ${images.length}`);
+      await worker.setParameters({tessedit_pageseg_mode:"6"});
+      pages.push((await worker.recognize(binary===null?img:prepare(img,binary))).data.text);
     }
-    const r=parseDocument(text,learned),s=score(r);
-    if(!best||s>best.s)best={r,s,text};
+    const out=parsePages(pages,learned),s=score(out.r);
+    if(!best||s>best.s)best={...out,s};
     if(s>=1000)break;
   }
   return best;

@@ -2,21 +2,22 @@ const CATS=["Spożywcze","Chemia i kosmetyki","Dom i ogród","Paliwo i transport
 const plain=s=>String(s).toLowerCase().replace(/ł/g,"l").normalize("NFD").replace(/[̀-ͯ]/g,"");
 /* słowa kluczowe: dopasowanie od początku wyrazu, kolejność ma znaczenie */
 const KEYS=[
+["Inne","torba kaucja puszka.kaucja"],
 ["Alkohol i tytoń","piwo wodka wino whisky papieros tyton zubr tyskie zywiec heineken"],
 ["Zwierzęta","karma whiskas pedigree zwirek felix"],
 ["Dzieci","pieluch pampers dada zabawk"],
-["Chemia i kosmetyki","szampon mydlo pasta.do proszek plyn.do plyn.d papier.toal recznik.pap domestos persil dezodorant chusteczk worki zel.pod krem.nivea"],
+["Chemia i kosmetyki","bamb szampon mydlo pasta.do proszek plyn.do plyn.d papier.toal recznik.pap domestos persil dezodorant chusteczk worki zel.pod krem.nivea"],
 ["Zdrowie","apap ibuprom ibuprofen witamin syrop plaster apteka"],
 ["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz myjnia bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
 ["Odzież","plecak kurtk obuwie sneaker t-shirt czapk dres skarpet koszul spodnie buty bluza majtki"],
-["Spożywcze","chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
+["Spożywcze","mandaryn pomaranc lody nap twarog jog skyr tost rurki owsian orkisz chleb bulk bagiet mleko maslo ser serek jogurt smietan jaj jajk szynk kielbas parowk mieso kurczak filet schab wolow wieprz ryba losos pomidor ogorek ziemniak cebul marchew jabl banan cytryn salat papryk woda sok cola pepsi napoj kawa herbat cukier maka ryz makaron olej czekolad baton ciast chips lody pizza ketchup majonez musztard sol"]
 ];
 const STORES=[["Biedronka","biedronka|jeronimo"],["Lidl","lidl"],["Kaufland","kaufland"],["Dino","dino polska"],["Żabka","zabka"],["Auchan","auchan"],["Carrefour","carrefour"],["Netto","netto polska|netto sp\\.|salling"],["Aldi","aldi"],["Stokrotka","stokrotka"],["Lewiatan","lewiatan"],["Rossmann","rossmann"],["Hebe","hebe"],["Orlen","orlen"],["BP","\\bbp\\b"],["Shell","shell"],["Castorama","castorama"],["Leroy Merlin","leroy"],["OBI","\\bobi\\b"],["Media Expert","media expert"],["Pepco","pepco"],["Action","\\baction\\b"],["Nike","nike\\.com|nike retail"]];
 const STORECAT={"Rossmann":"Chemia i kosmetyki","Hebe":"Chemia i kosmetyki","Castorama":"Dom i ogród","Leroy Merlin":"Dom i ogród","OBI":"Dom i ogród","Media Expert":"Elektronika","Pepco":"Inne"};
 function guessCat(name,store,learned={}){
-  const n=plain(name);
-  if(learned[n])return learned[n];
+  if(learned[plain(name)])return learned[plain(name)];
+  const n=plain(String(name).replace(/([a-ząćęłńóśźż.])([A-ZĄĆĘŁŃÓŚŹŻ])/g,"$1 $2"));
   for(const [cat,words] of KEYS)for(const w of words.split(" "))
     if(new RegExp("(^|[^a-z0-9])"+w.replace(/\./g,"[ .]*")+(w.length<4?"(?![a-z])":"")).test(n))return cat;
   return STORECAT[store]||"Inne";
@@ -75,9 +76,60 @@ function score(r){
   return (r.paid!=null&&r.items.length&&s===r.paid?1000:0)+(r.paid!=null?100:0)+(r.date?20:0)+Math.min(r.items.length,60)
     -(r.paid?Math.min(90,Math.abs(r.paid-s)/r.paid*90):0);
 }
+/* tabela "Nazwa PTU Ilość x Cena Wartość" (np. e-paragon z Biedronki) */
+const ROW=/^(.*?)\s+(\d{1,3}[.,]\d{3})\s*[x×X*]?\s+(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/;
+function parseTable(text,learned){
+  const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean);
+  const store=knownStore(plain(text))||(lines[0]||"").slice(0,40);
+  const items=[];let paid=null,vat=0,last=null;
+  const num=s=>money(s);
+  for(const line of lines){
+    const p=plain(line);let m=line.match(ROW);
+    if(!m){const l=line.match(/^(.*?[A-Za-zĄ-ż]{3}.*?)\s+\S{0,7}\s*[x×]\s*(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/);
+      if(l)m=[line,l[1],"1.000",l[2],l[3]]}
+    if(m){
+      const qty=Number(m[2].replace(",",".")),price=num(m[3]),value=num(m[4]),calc=Math.round(qty*price);
+      const name=m[1].replace(/\s+(?:brak|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©])$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
+      last={name,g:value,full:value,off:0,fin:null,check:value!==price&&calc!==value};
+      items.push(last);continue;
+    }
+    if(/^(rabat|opust|upust|znizka)/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\s*$/))){
+      if(last){last.off+=num(m[1]);last.g=last.full-last.off}continue}
+    if(m=line.match(/^(\d+[.,]\d\d)\s*[A-G]?$/)){
+      /* cena po rabacie wydrukowana na paragonie jest kontrolą */
+      if(last&&last.off){last.fin=num(m[1]);last.check=last.fin!==last.g;last.g=last.fin}continue}
+    if(/^\.\S/.test(line)&&last){last.name+=line;continue}
+    if(/^suma\s*pln|^do zaplaty/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\D*$/))){paid=num(m[1]);last=null;continue}
+    if(/^sprzed.*(opod|zwol)/.test(p)&&(m=line.match(/(\d+[.,]\d\d)\s*$/))){vat+=num(m[1]);last=null;continue}
+    if(/^ptu|^suma|^karta|^gotowka/.test(p))last=null;
+  }
+  if(paid==null&&vat)paid=vat;
+  /* gdy suma się nie zgadza, a jedna cena po rabacie przeczy rachunkowi, wybierz tę, która pasuje */
+  if(paid!=null){const diff=paid-items.reduce((a,i)=>a+i.g,0);
+    const x=diff&&items.find(i=>i.fin!=null&&i.full-i.off-i.fin===diff);
+    if(x){x.g=x.full-x.off;x.check=false}}
+  return {store,date:findDate(text),paid,items:items.map(i=>({name:i.name,g:i.g,check:i.check,cat:guessCat(i.name,store,learned)}))};
+}
 function parseDocument(raw,learned){
   const text=fixOcr(raw);
+  if(text.split(/\n/).filter(l=>ROW.test(l.trim())).length>=2)return parseTable(text,learned);
   return /faktura/.test(plain(text))&&!/paragon\s*fiskalny/.test(plain(text))?parseInvoice(text,learned):parseReceipt(text,learned);
+}
+/* zrzuty ekranu często zachodzą na siebie: usuń powtórzone linie na łączeniu */
+function trimOverlap(a,b){
+  const sig=t=>t.split(/\n/).map((l,i)=>({i,s:(l.match(/\d+[.,]\d\d(?!\d)/g)||[]).join("|")})).filter(x=>x.s);
+  const x=sig(a),y=sig(b);
+  for(let k=Math.min(x.length,y.length,20);k>=3;k--)
+    if(x.slice(-k).every((l,i)=>l.s===y[i].s))return b.split(/\n/).slice(y[k-1].i+1).join("\n");
+  return b;
+}
+function parsePages(pages,learned){
+  const end=t=>/suma\s*pln|do zap/i.test(t)?1:0;
+  const list=[...pages].sort((a,b)=>end(a)-end(b));
+  const full=list.join("\n"),cut=list.map((t,i)=>i?trimOverlap(list[i-1],t):t).join("\n");
+  const a={r:parseDocument(full,learned),text:full},b={r:parseDocument(cut,learned),text:cut};
+  /* usuwamy powtórkę tylko wtedy, gdy wynik lepiej pasuje do sumy */
+  return score(b.r)>score(a.r)?b:a;
 }
 function parseReceipt(text,learned){
   const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean),all=plain(text);
@@ -112,4 +164,4 @@ function parseReceipt(text,learned){
   items.forEach(i=>delete i.alt);
   return {store,date,paid,items};
 }
-if(typeof module!=="undefined")module.exports={parseDocument,score,parseReceipt,guessCat};
+if(typeof module!=="undefined")module.exports={parsePages,parseDocument,score,parseReceipt,guessCat};
