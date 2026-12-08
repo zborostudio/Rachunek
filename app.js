@@ -195,26 +195,66 @@ async function startOcr(){
   await w.setParameters({preserve_interword_spaces:"1",user_defined_dpi:"300"});
   return w;
 }
+/* Tnie stronę na pojedyncze linijki druku. Silnik czytający całą stronę potrafi
+   pominąć wiersz (np. z uciętymi literami), więc każdy pas z drukiem czytamy osobno. */
+function textBands(bin){
+  const w=bin.width,h=bin.height,p=bin.getContext("2d").getImageData(0,0,w,h).data;
+  const col=new Uint32Array(w);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(p[(y*w+x)*4]<128)col[x]++;
+  /* kolumny prawie całe ciemne to tło lub krawędź, nie druk */
+  const use=[];for(let x=0;x<w;x++)if(col[x]<h*0.4)use.push(x);
+  const ink=[];
+  for(let y=0;y<h;y++){let n=0;for(const x of use)if(p[(y*w+x)*4]<128)n++;ink.push(n>Math.max(3,w*0.003)&&n<w*0.6)}
+  const bands=[];let start=-1,gap=0;
+  for(let y=0;y<=h;y++){
+    if(y<h&&ink[y]){if(start<0)start=y;gap=0}
+    else if(start>=0&&(++gap>2||y===h)){const end=y-gap+1;if(end-start>=10)bands.push([start,end]);start=-1;gap=0}
+  }
+  /* poziomy zakres kartki bez ciemnych marginesów */
+  const left=use.length?use[0]+4:0,right=use.length?use.at(-1)-4:w;
+  return {bands,left,width:Math.max(1,right-left)};
+}
+async function readLines(worker,img,say){
+  const gray=prepare(img,false),{bands,left,width}=textBands(prepare(img,true)),out=[];
+  await worker.setParameters({tessedit_pageseg_mode:"7"});
+  for(const [n,[a,b]] of bands.entries()){
+    if(n%5===0)say(`${Math.round(n/bands.length*100)}%`);
+    const top=Math.max(0,a-4),height=Math.min(gray.height,b+4)-top;
+    if(height>400)continue;
+    const c=el("canvas",{width:width+40,height:height+24}),x=c.getContext("2d");
+    x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
+    x.drawImage(gray,left,top,width,height,20,12,width,height);
+    /* śmieci z krawędzi kartki: pionowe kreski, nawiasy */
+    out.push((await worker.recognize(c)).data.text.trim().replace(/^[|\[\]!'_]+\s*|^I{1,2}\s+|\s+(?:[|\[\]!'_lI]+|FI)$/g,""));
+  }
+  return out.filter(Boolean).join("\n");
+}
 /* kilka wariantów odczytu; gdy żaden nie domyka sumy, składamy wynik z ich fragmentów */
 async function ocrPages(worker,images,say){
   const reads=[],top=[];
   const amounts=t=>(t.match(/\d+[,.]\d\d(?!\d)/g)||[]).length;
-  const passes=[[null,"6"],[false,"6"],[true,"6"],[false,"4"]];
+  const passes=[["lines"],[null,"6"],[false,"6"],[true,"6"],[false,"4"]];
   let best;
   for(const [n,[binary,psm]] of passes.entries()){
     const pages=[];
     for(const [i,img] of images.entries()){
-      say(`Czytam… próba ${n+1}, strona ${i+1} z ${images.length}`);
+      const where=`Czytam… próba ${n+1}, strona ${i+1} z ${images.length}`;
+      say(where);
+      if(binary==="lines"){pages.push(await readLines(worker,img,t=>say(`${where}, linijka po linijce ${t}`)));continue}
       await worker.setParameters({tessedit_pageseg_mode:psm});
       pages.push((await worker.recognize(binary===null?img:prepare(img,binary))).data.text);
     }
     pages.forEach((t,i)=>{if(top[i]==null||amounts(t)>amounts(top[i]))top[i]=t});
-    for(const set of [pages,top]){const out=parsePages(set,learned);reads.push({...out,s:score(out.r)})}
+    for(const set of [pages,top]){const out=parsePages(set,learned);reads.push({...out,s:score(out.r,out.text)})}
+    /* odczyt z garstką pozycji, gdy inny widzi ich kilka razy więcej, jest podejrzany */
+    const most=Math.max(...reads.map(o=>o.r.items.length));
+    reads.forEach(o=>{if(o.s>=1000&&o.r.items.length<most*0.6)o.s-=1000});
     reads.sort((a,b)=>b.s-a.s);best=reads[0];
-    if(best.s>=1000)break;
+    /* jedna lub dwie pozycje potwierdzamy jeszcze drugim odczytem */
+    if(best.s>=1000&&(n||best.r.items.length>2))break;
     /* po dwóch próbach można już porównywać */
-    if(n){for(const base of reads.slice(0,3)){const r=reconcile(base.r,reads.filter(o=>o!==base).map(o=>o.r)),s=score(r);
-      if(s>=1000)return{...base,r,s}}}
+    if(n){for(const base of reads.slice(0,3)){const r=reconcile(base.r,reads.filter(o=>o!==base).map(o=>o.r)),s=score(r,base.text);
+      if(s>=1000&&r.items.length>=most*0.6)return{...base,r,s}}}
   }
   return best;
 }

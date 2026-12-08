@@ -8,7 +8,7 @@ const KEYS=[
 ["Alkohol i tytoń","piwo wodka wino whisky papieros tyton zubr tyskie zywiec heineken"],
 ["Zwierzęta","karma whiskas pedigree zwirek felix"],
 ["Dzieci","pieluch pampers dada zabawk"],
-["Chemia domowa","proszek plyn.do kapsulki odplam recznik.pap domestos persil ludwik worki"],
+["Chemia domowa","pralek pralk zmywar proszek plyn.do kapsulki odplam recznik.pap domestos persil ludwik worki"],
 ["Zdrowie","apap ibuprom ibuprofen witamin syrop plaster apteka"],
 ["Paliwo i transport","pb95 pb98 benzyna diesel on.ekodiesel lpg autogaz bilet parking"],
 ["Dom i ogród","srub farba zarowk bateri klej wiertl doniczk nawoz"],
@@ -86,9 +86,10 @@ function parseInvoice(text,learned){
   return {store:(store||"Faktura").slice(0,60),date,paid:paid||gross,items};
 }
 /* im wyższa ocena, tym lepszy odczyt */
-function score(r){
+function score(r,text=""){
   const s=r.items.reduce((a,i)=>a+i.g,0);
-  return (r.paid!=null&&r.items.length&&s===r.paid?1000:0)+(r.paid!=null?100:0)+(r.date?20:0)+Math.min(r.items.length,60)
+  const rows=(text.match(/\d[.,]\d{3}\s*[x×X]/g)||[]).length;
+  return (r.paid!=null&&r.items.length&&s===r.paid&&r.items.length>=rows*0.8?1000:0)+(r.paid!=null?100:0)+(r.date?20:0)+Math.min(r.items.length,60)
     -(r.paid?Math.min(90,Math.abs(r.paid-s)/r.paid*90):0);
 }
 /* tabela "Nazwa PTU Ilość x Cena Wartość" (np. e-paragon z Biedronki) */
@@ -120,11 +121,11 @@ function parseTable(text,learned){
       settle();
       const qty=Number((row[2]||"1").replace(",",".")),nums=tailAmounts(row[3]);
       const price=nums[0],value=nums.length>1?nums.at(-1):price==null?0:Math.round(qty*price);
-      const name=row[1].replace(/\s+(?:brak|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©]c?)(\s+\d[.,]\d{3})?$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
+      const name=row[1].replace(/\s+(?:brak|je|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©]c?)(\s+\d[.,]\d{3})?$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
       last={name,g:value,full:value,off:0,check:!value||(value!==price&&Math.round(qty*price)!==value)};
       items.push(last);broke=false;continue;
     }
-    if(/^r.?abat|^(opust|upust|znizka)/.test(p)){settle();m=tailAmounts(line);if(m.length)wait={off:m.at(-1),fin:null};continue}
+    if(/^r.?abat|^(opust|upust|znizka)/.test(p)){settle();m=tailAmounts(line.replace(/-\s?(\d{1,3})(\d\d)(?!\d|[.,])/,"-$1,$2"));if(m.length)wait={off:m.at(-1),fin:null};continue}
     if(/^\d+\s?[,. ]\s?[0-9gOo]{2}\s*[A-G]?$/.test(line)){
       /* cena po rabacie wydrukowana na paragonie */
       if(wait){wait.fin=tailAmounts(line)[0];settle()}continue}
@@ -199,7 +200,7 @@ function parsePages(pages,learned){
   const full=list.join("\n"),cut=list.map((t,i)=>i?trimOverlap(list[i-1],t):t).join("\n");
   const a={r:parseDocument(full,learned),text:full},b={r:parseDocument(cut,learned),text:cut};
   /* usuwamy powtórkę tylko wtedy, gdy wynik lepiej pasuje do sumy */
-  return score(b.r)>score(a.r)?b:a;
+  return score(b.r,b.text)>score(a.r,a.text)?b:a;
 }
 function parseReceipt(text,learned){
   const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean),all=plain(text);
@@ -215,6 +216,7 @@ function parseReceipt(text,learned){
     if(/^(suma|razem|do zaplaty)\b/.test(p)&&!/ptu|vat|opust|rabat/.test(p)){const v=line.match(END);if(v&&paid==null)paid=money(v[1]);done=true;return}
     if(/sprzed.*opod|sprzed.*zwol|^ptu\b|^suma ptu/.test(p)){done=true;return}
     if(done||n<=start)return;
+    if(/karta|platnic|platnosc|gotowk|reszta|terminal|blik/.test(p)){pending="";return}
     if(/nip|^ul\.|\d\d-\d\d\d\b|www\.|nr wydr|kasjer|^podsuma/.test(p)){pending="";return}
     const v=line.match(END);
     if(!v){pending=/[a-z]{3}/.test(p)?line:"";return}
