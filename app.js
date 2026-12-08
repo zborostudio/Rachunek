@@ -99,39 +99,105 @@ function drawDraft(){
 }
 $("manual").onclick=()=>openDraft({store:"",date:today(),paid:null,items:[{name:"",g:0,cat:"Inne"}]});
 
-/* OCR na telefonie */
-async function prepare(file){
-  const img=await createImageBitmap(file,{imageOrientation:"from-image"});
-  const k=Math.min(2,1600/img.width,Math.sqrt(8e6/(img.width*img.height)));
-  const c=el("canvas",{width:Math.round(img.width*k),height:Math.round(img.height*k)}),x=c.getContext("2d");
-  x.drawImage(img,0,0,c.width,c.height);
+/* OCR i PDF na telefonie */
+/* przycina ciemne tło wokół paragonu */
+function paperBox(src){
+  const k=300/src.width,c=el("canvas",{width:300,height:Math.max(1,Math.round(src.height*k))}),x=c.getContext("2d");
+  x.drawImage(src,0,0,c.width,c.height);
+  const p=x.getImageData(0,0,c.width,c.height).data,g=[],hist=Array(256).fill(0);
+  for(let i=0;i<p.length;i+=4){const v=(p[i]*3+p[i+1]*6+p[i+2])/10|0;g.push(v);hist[v]++}
+  let total=g.length,all=hist.reduce((a,n,v)=>a+n*v,0),wb=0,sb=0,best=0,t=128;
+  for(let v=0;v<256;v++){wb+=hist[v];sb+=hist[v]*v;if(!wb||wb===total)continue;const d=sb/wb-(all-sb)/(total-wb),q=wb*(total-wb)*d*d;if(q>best){best=q;t=v}}
+  const range=(len,other,at)=>{let a=-1,b=-1,s=-1;for(let i=0;i<=len;i++){let n=0;if(i<len)for(let j=0;j<other;j++)if(g[at(i,j)]>t)n++;
+    if(i<len&&n/other>0.3){if(s<0)s=i}else if(s>=0){if(i-s>b-a){a=s;b=i}s=-1}}
+    return b-a>len*0.3?[Math.max(0,a-4)/len,Math.min(len,b+4)/len]:[0,1]};
+  const [l,r]=range(c.width,c.height,(i,j)=>j*c.width+i),[u,d]=range(c.height,c.width,(i,j)=>i*c.width+j);
+  return [l*src.width,u*src.height,(r-l)*src.width,(d-u)*src.height];
+}
+function prepare(img,binary){
+  const [sx,sy,sw,sh]=paperBox(img);
+  const k=Math.min(2.5,1800/sw,Math.sqrt(9e6/(sw*sh)));
+  const c=el("canvas",{width:Math.round(sw*k),height:Math.round(sh*k)}),x=c.getContext("2d");
+  x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(img,sx,sy,sw,sh,0,0,c.width,c.height);
   const d=x.getImageData(0,0,c.width,c.height),p=d.data,w=c.width,h=c.height,W=w+1;
   const gray=new Uint8Array(w*h),I=new Float64Array(W*(h+1));
-  for(let y=0;y<h;y++){let row=0;for(let i=0;i<w;i++){const n=y*w+i,v=(p[n*4]*3+p[n*4+1]*6+p[n*4+2])/10;gray[n]=v;row+=gray[n];I[(y+1)*W+i+1]=I[y*W+i+1]+row}}
-  /* próg adaptacyjny: radzi sobie z cieniem na paragonie */
-  const R=20;
+  for(let y=0;y<h;y++){let row=0;for(let i=0;i<w;i++){const n=y*w+i;gray[n]=(p[n*4]*3+p[n*4+1]*6+p[n*4+2])/10;row+=gray[n];I[(y+1)*W+i+1]=I[y*W+i+1]+row}}
+  const R=24;
   for(let y=0;y<h;y++)for(let i=0;i<w;i++){const a=Math.max(0,i-R),b=Math.min(w,i+R),t=Math.max(0,y-R),u=Math.min(h,y+R);
-    const mean=(I[u*W+b]-I[t*W+b]-I[u*W+a]+I[t*W+a])/((b-a)*(u-t)),n=y*w+i,v=gray[n]<mean*0.88?0:255;p[n*4]=p[n*4+1]=p[n*4+2]=v}
+    const mean=(I[u*W+b]-I[t*W+b]-I[u*W+a]+I[t*W+a])/((b-a)*(u-t)),n=y*w+i;
+    /* binary: czerń/biel; inaczej szarość z wyrównanym światłem (lepsza dla bladego druku) */
+    const v=binary?(gray[n]<mean*0.88?0:255):Math.max(0,Math.min(255,255-(mean*0.97-gray[n])*3));
+    p[n*4]=p[n*4+1]=p[n*4+2]=v}
   x.putImageData(d,0,0);return c;
 }
-let lib;
-const loadOcr=()=>lib||=new Promise((ok,no)=>{if(window.Tesseract)return ok();const s=el("script",{src:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js",crossOrigin:"anonymous"});s.onload=ok;s.onerror=()=>{lib=null;s.remove();no(new Error("net"))};document.head.append(s)});
+const libs={};
+const loadScript=src=>libs[src]||=new Promise((ok,no)=>{const s=el("script",{src,crossOrigin:"anonymous"});s.onload=ok;s.onerror=()=>{delete libs[src];s.remove();no(new Error("net"))};document.head.append(s)});
+const CDN="https://cdn.jsdelivr.net/npm/";
+async function startOcr(){
+  if(!window.Tesseract)await loadScript(CDN+"tesseract.js@5.1.1/dist/tesseract.min.js");
+  const w=await Tesseract.createWorker("pol",1);
+  await w.setParameters({preserve_interword_spaces:"1",user_defined_dpi:"300"});
+  return w;
+}
+/* dwa warianty obróbki, wygrywa ten, który lepiej się zgadza */
+async function ocrPages(worker,images,say){
+  let best;
+  for(const [n,binary] of [false,true].entries()){
+    let text="";
+    for(const [i,img] of images.entries()){
+      say(`Czytam… próba ${n+1} z 2, strona ${i+1} z ${images.length}`);
+      await worker.setParameters({tessedit_pageseg_mode:"4"});
+      text+=(await worker.recognize(prepare(img,binary))).data.text+"\n";
+    }
+    const r=parseDocument(text,learned),s=score(r);
+    if(!best||s>best.s)best={r,s,text};
+    if(s>=1000)break;
+  }
+  return best;
+}
+async function readPdf(file,say){
+  if(!window.pdfjsLib)await loadScript(CDN+"pdfjs-dist@3.11.174/build/pdf.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc=CDN+"pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  const doc=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;
+  const pages=Math.min(doc.numPages,5);let text="";
+  for(let n=1;n<=pages;n++)text+=pageText((await (await doc.getPage(n)).getTextContent()).items)+"\n";
+  const note=doc.numPages>5?"Przeczytałem tylko 5 pierwszych stron. ":"";
+  /* PDF z tekstem czytamy wprost; skan (sam obraz) idzie przez OCR */
+  if(text.replace(/\s/g,"").length>40)return{r:parseDocument(text,learned),text,note};
+  const images=[];
+  for(let n=1;n<=pages;n++){const page=await doc.getPage(n),v=page.getViewport({scale:1}),vp=page.getViewport({scale:1800/v.width});
+    const c=el("canvas",{width:vp.width,height:vp.height});await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;images.push(c)}
+  const worker=await startOcr();
+  try{return{...await ocrPages(worker,images,say),note}}finally{await worker.terminate()}
+}
+function pageText(items){
+  const rows=[];
+  for(const it of items){if(!it.str.trim())continue;const x=it.transform[4],y=it.transform[5];
+    let row=rows.find(r=>Math.abs(r.y-y)<3);if(!row)rows.push(row={y,parts:[]});row.parts.push({x,w:it.width,s:it.str})}
+  return rows.sort((a,b)=>b.y-a.y).map(r=>{let end=null,out="";
+    for(const p of r.parts.sort((a,b)=>a.x-b.x)){const gap=end==null?0:p.x-end;out+=(gap>8?"   ":gap>1?" ":"")+p.s;end=p.x+p.w}
+    return out}).join("\n");
+}
 async function scan(e){
   const files=[...e.target.files];e.target.value="";if(!files.length)return;
-  const st=$("status");st.className="";st.textContent="Przygotowuję odczyt (za pierwszym razem pobiera silnik, potrzebny internet)…";
-  $("cam").disabled=$("gal").disabled=true;let worker;
+  const st=$("status"),say=t=>st.textContent=t,inputs=["cam","gal","pdf"].map($);
+  st.className="";say("Przygotowuję odczyt (za pierwszym razem potrzebny internet)…");
+  inputs.forEach(i=>i.disabled=true);
   try{
-    await loadOcr();
-    worker=await Tesseract.createWorker("pol",1,{logger:m=>{if(m.status==="recognizing text")st.textContent=`Czytam paragon… ${Math.round(m.progress*100)}%`}});
-    await worker.setParameters({tessedit_pageseg_mode:"4",preserve_interword_spaces:"1"});
-    let text="";for(const f of files)text+=(await worker.recognize(await prepare(f))).data.text+"\n";
-    const r=parseReceipt(text,learned);
-    st.textContent=r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Wpisz je ręcznie albo zrób ostrzejsze zdjęcie.";
+    let out;
+    if(files[0].type==="application/pdf"||/\.pdf$/i.test(files[0].name))out=await readPdf(files[0],say);
+    else{
+      const images=[];for(const f of files)images.push(await createImageBitmap(f,{imageOrientation:"from-image"}));
+      const worker=await startOcr();
+      try{out=await ocrPages(worker,images,say)}finally{await worker.terminate()}
+    }
+    const {r,text,note=""}=out;
+    say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
     openDraft({store:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items:[{name:"",g:r.paid||0,cat:"Inne"}]});
-  }catch(err){st.className="warn";st.textContent="Odczyt się nie udał. Przy pierwszym użyciu włącz internet i spróbuj ponownie."}
-  finally{await worker?.terminate();$("cam").disabled=$("gal").disabled=false}
+  }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":"Odczyt się nie udał. Przy pierwszym użyciu włącz internet i spróbuj ponownie.")}
+  finally{inputs.forEach(i=>i.disabled=false)}
 }
-$("cam").onchange=$("gal").onchange=scan;
+$("cam").onchange=$("gal").onchange=$("pdf").onchange=scan;
 
 /* kopia i eksport */
 function download(name,data,type){const a=el("a",{href:URL.createObjectURL(new Blob([data],{type})),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
