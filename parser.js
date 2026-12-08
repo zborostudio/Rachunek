@@ -77,7 +77,7 @@ function score(r){
     -(r.paid?Math.min(90,Math.abs(r.paid-s)/r.paid*90):0);
 }
 /* tabela "Nazwa PTU Ilość x Cena Wartość" (np. e-paragon z Biedronki) */
-const ROW=/^(.*?)\s+(\d{1,3}[.,]\d{3})\s*[x×X*]?\s+(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/;
+const ROW=/^(.*?)\s+(\d{1,3}[.,]\d{3})\s*[x×X*]{0,3}\s+(\d+[.,]\d\d)\s+(\d+[.,]\d\d)\s*$/;
 function parseTable(text,learned){
   const lines=text.split(/\n/).map(l=>l.trim()).filter(Boolean);
   const store=knownStore(plain(text))||(lines[0]||"").slice(0,40);

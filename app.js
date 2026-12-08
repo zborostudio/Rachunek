@@ -112,13 +112,13 @@ function paperBox(src){
   let total=g.length,all=hist.reduce((a,n,v)=>a+n*v,0),wb=0,sb=0,best=0,t=128;
   for(let v=0;v<256;v++){wb+=hist[v];sb+=hist[v]*v;if(!wb||wb===total)continue;const d=sb/wb-(all-sb)/(total-wb),q=wb*(total-wb)*d*d;if(q>best){best=q;t=v}}
   const range=(len,other,at)=>{let a=-1,b=-1,s=-1;for(let i=0;i<=len;i++){let n=0;if(i<len)for(let j=0;j<other;j++)if(g[at(i,j)]>t)n++;
-    if(i<len&&n/other>0.3){if(s<0)s=i}else if(s>=0){if(i-s>b-a){a=s;b=i}s=-1}}
+    if(i<len&&n/other>0.3){if(s<0)s=i}else if(s>=0){if(i-s>len*0.03){if(a<0)a=s;b=i}s=-1}}
     return b-a>len*0.3?[Math.max(0,a-4)/len,Math.min(len,b+4)/len]:[0,1]};
   const [l,r]=range(c.width,c.height,(i,j)=>j*c.width+i),[u,d]=range(c.height,c.width,(i,j)=>i*c.width+j);
   return [l*src.width,u*src.height,(r-l)*src.width,(d-u)*src.height];
 }
 function prepare(img,binary){
-  const [sx,sy,sw,sh]=paperBox(img);
+  const [sx,sy,sw,sh]=img.noCrop?[0,0,img.width,img.height]:paperBox(img);
   const k=Math.min(2.5,1800/sw,Math.sqrt(9e6/(sw*sh)));
   const c=el("canvas",{width:Math.round(sw*k),height:Math.round(sh*k)}),x=c.getContext("2d");
   x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(img,sx,sy,sw,sh,0,0,c.width,c.height);
@@ -144,7 +144,8 @@ async function startOcr(){
 }
 /* dwa warianty obróbki, wygrywa ten, który lepiej się zgadza */
 async function ocrPages(worker,images,say){
-  let best;
+  let best;const top=[];
+  const amounts=t=>(t.match(/\d+[,.]\d\d(?!\d)/g)||[]).length;
   for(const [n,binary] of [null,false,true].entries()){
     const pages=[];
     for(const [i,img] of images.entries()){
@@ -152,9 +153,9 @@ async function ocrPages(worker,images,say){
       await worker.setParameters({tessedit_pageseg_mode:"6"});
       pages.push((await worker.recognize(binary===null?img:prepare(img,binary))).data.text);
     }
-    const out=parsePages(pages,learned),s=score(out.r);
-    if(!best||s>best.s)best={...out,s};
-    if(s>=1000)break;
+    pages.forEach((t,i)=>{if(top[i]==null||amounts(t)>amounts(top[i]))top[i]=t});
+    for(const set of [pages,top]){const out=parsePages(set,learned),s=score(out.r);if(!best||s>best.s)best={...out,s}}
+    if(best.s>=1000)break;
   }
   return best;
 }
@@ -169,7 +170,7 @@ async function readPdf(file,say){
   if(text.replace(/\s/g,"").length>40)return{r:parseDocument(text,learned),text,note};
   const images=[];
   for(let n=1;n<=pages;n++){const page=await doc.getPage(n),v=page.getViewport({scale:1}),vp=page.getViewport({scale:1800/v.width});
-    const c=el("canvas",{width:vp.width,height:vp.height});await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;images.push(c)}
+    const c=el("canvas",{width:vp.width,height:vp.height});c.noCrop=true;await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;images.push(c)}
   const worker=await startOcr();
   try{return{...await ocrPages(worker,images,say),note}}finally{await worker.terminate()}
 }
