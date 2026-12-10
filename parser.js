@@ -45,7 +45,52 @@ const money=s=>Math.round(Number(s.replace(/\s/g,"").replace(",","."))*100);
 function fixOcr(t){
   return t.replace(/[−–—]/g,"-")
     .replace(/(?<![A-Za-zĄ-ż])[0-9OolI|]*\d[0-9OolI|]*(?=\s?[,.]\s?[0-9Oo]{2}(?!\d))|(?<![A-Za-zĄ-ż])[Oo](?=[,.][0-9Oo]{2}(?!\d))/g,m=>m.replace(/[Oo]/g,"0").replace(/[lI|]/g,"1"))
-    .replace(/(\d) ?([,.]) ?(\d[0-9Oo]|[Oo]\d)(?![\d.,-])/g,(m,a,s,b)=>a+s+b.replace(/[Oo]/g,"0"));
+    .replace(/(\d) ?([,.]) ?(\d[0-9Oo]|[Oo]\d)(?![\d.,-])/g,(m,a,s,b)=>a+s+b.replace(/[Oo]/g,"0"))
+    /* litery i znaki wstawione zamiast cyfr w kwocie: A→4, %→8, B→8, G→6, S→5, Z→2 */
+    .replace(/(?<![A-Za-zĄ-ż0-9])([0-9]*[%ABDGQSZ!|lI][0-9%ABDGQSZ!|lI]*)(?=\s?[,.]\s?\d\d(?!\d))/g,m=>/\d/.test(m)||m.length<=2?m.replace(/[lI|]/g,"1").replace(/[%B]/g,"8").replace(/A/g,"4").replace(/[DQ]/g,"0").replace(/G/g,"6").replace(/S/g,"5").replace(/Z/g,"2").replace(/!/g,"1"):m)
+    /* symbol po przecinku: "5,Z9", "5,9%" */
+    .replace(/(\d[,.])([%ABDGQSZOog])(\d)(?![\d])/g,(m,a,c,d)=>a+({"%":8,B:8,A:4,D:0,Q:0,O:0,o:0,G:6,S:5,Z:2,g:9})[c]+d)
+    .replace(/(\d[,.]\d)([%BGSZg])(?![\dA-Za-zĄ-ż%])/g,(m,a,c)=>a+({"%":8,B:8,G:6,S:5,Z:2,g:9})[c])
+    /* ilość "I.000", "1.0O0" */
+    .replace(/(?<![A-Za-z0-9])([0-9lI|])\s?([.,])\s?([0-9OD]{3})(?=\s*[x×X*])/g,(m,a,s,b)=>a.replace(/[lI|]/,"1")+s+b.replace(/[OD]/g,"0"));
+}
+/* ---- naprawa przez sprawdzenie sum ----
+   Cyfry, które OCR najczęściej myli. Gdy suma pozycji nie zgadza się z sumą na paragonie,
+   szukam jednej (rzadziej dwóch) pozycji, której poprawka o jedną cyfrę daje zgodność. */
+const CONFUSE={0:[8,6,9],1:[7],2:[7,3],3:[8,5,9],4:[9,1],5:[6,3,8,9],6:[5,8,0,9],7:[1,2],8:[3,6,0,9,5],9:[4,8,0,3]};
+function variants(n){
+  const s=String(Math.abs(n)).padStart(3,"0"),out=[];
+  for(let k=0;k<s.length;k++)for(const d of CONFUSE[s[k]])out.push(+(s.slice(0,k)+d+s.slice(k+1)));
+  return [...new Set(out)].filter(v=>v!==Math.abs(n)).map(v=>n<0?-v:v);
+}
+function solveSum(items,paid){
+  const total=()=>items.reduce((a,i)=>a+i.g,0);
+  if(paid==null||!items.length||total()===paid)return[];
+  const need=paid-total(),opts=items.map(i=>i.opts||[]);
+  /* etap 1: pozycje oznaczone jako niepewne (kolumny się nie zgadzają), wszystkie kombinacje ich wariantów */
+  const U=items.map((it,k)=>k).filter(k=>items[k].unsure&&opts[k].length);
+  if(U.length&&U.length<=10){
+    const choices=U.map(k=>[{g:items[k].g,edit:0},...[...new Map(opts[k].map(o=>[o.g,{g:o.g,edit:1}])).values()]]);
+    const sols=[];let steps=0;
+    const walk=(n,acc,edits,pick)=>{
+      if(steps++>200000)return;
+      if(n===U.length){if(acc===need)sols.push({edits,pick:[...pick]});return}
+      for(const c of choices[n]){pick.push(c);walk(n+1,acc+c.g-items[U[n]].g,edits+c.edit,pick);pick.pop()}
+    };
+    walk(0,0,0,[]);
+    if(sols.length){
+      const min=Math.min(...sols.map(s=>s.edits)),best=sols.filter(s=>s.edits===min);
+      if(best.length===1)return best[0].pick.map((c,n)=>{const it=items[U[n]];if(!c.edit)return null;it.g0=it.g0??it.g;const old=it.g;it.g=c.g;it.check=false;it.unsure=false;return{name:it.name,from:old,to:c.g}}).filter(Boolean);
+    }
+  }
+  let hits=[];
+  items.forEach((it,a)=>opts[a].forEach(x=>{if(x.g-it.g===need)hits.push([[a,x]])}));
+  if(!hits.length&&items.length<=60)
+    for(let a=0;a<items.length;a++)for(let b=a+1;b<items.length;b++)
+      for(const x of opts[a])for(const y of opts[b])if(x.g-items[a].g+y.g-items[b].g===need)hits.push([[a,x],[b,y]]);
+  if(hits.length>1){const sure=hits.filter(h=>h.every(([a])=>items[a].unsure));if(sure.length===1)hits=sure}
+  if(hits.length!==1)return[];
+  return hits[0].map(([a,x])=>{const it=items[a];it.g0=it.g0??it.g;const old=it.g;it.g=x.g;it.check=false;it.unsure=false;return{name:it.name,from:old,to:x.g}});
 }
 /* data z przyszłości albo sprzed lat to prawie na pewno błąd odczytu */
 function plausible(d){const t=Date.parse(d),now=Date.now();return t<=now+2*864e5&&t>now-800*864e5}
@@ -114,10 +159,12 @@ function parseTable(text,learned){
     if(!wait)return;
     const {off,fin}=wait;wait=null;
     const owner=last&&!last.off&&!/kaucj/.test(plain(last.name))&&off<last.full;
-    const orphan=fin!=null&&(!owner||(broke&&last.full-off!==fin));
-    if(orphan){last={name:"",g:fin,full:fin+off,off,check:true};items.push(last);return}
+    /* pomylona cyfra w rabacie lub cenie po rabacie to nie to samo co zgubiony wiersz towaru */
+    const typo=owner&&fin!=null&&last.full-off!==fin&&(variants(off).includes(last.full-fin)||variants(fin).includes(last.full-off));
+    const orphan=fin!=null&&(!owner||(broke&&last.full-off!==fin&&!typo));
+    if(orphan){last={name:"",g:fin,full:fin+off,off,fin,price:null,check:true};items.push(last);return}
     if(!owner)return;
-    last.off=off;last.g=fin??last.full-off;
+    last.off=off;last.fin=fin;last.g=fin??last.full-off;
     if(fin!=null&&fin!==last.full-off)last.check=true;
   };
   for(const line of lines){
@@ -128,7 +175,7 @@ function parseTable(text,learned){
       const qty=Number((row[2]||"1").replace(",",".")),nums=tailAmounts(row[3]);
       const price=nums[0],value=nums.length>1?nums.at(-1):price==null?0:Math.round(qty*price);
       const name=row[1].replace(/\s+(?:brak|je|[|\[(]+\s*\S?|[|\[(]*\s*[A-Ga-g©]c?)(\s+\d[.,]\d{3})?$/,"").replace(/[|\[\s]+$/,"").trim()||"Pozycja";
-      last={name,g:value,full:value,off:0,check:!value||(value!==price&&Math.round(qty*price)!==value)};
+      last={name,g:value,full:value,off:0,qty,price,check:!value||(value!==price&&Math.round(qty*price)!==value)};
       items.push(last);broke=false;continue;
     }
     if(/^r.?abat|^(opust|upust|znizka)/.test(p)){settle();m=tailAmounts(line.replace(/-\s?(\d{1,3})(\d\d)(?!\d|[.,])/,"-$1,$2"));if(m.length)wait={off:m.at(-1),fin:null};continue}
@@ -152,8 +199,20 @@ function parseTable(text,learned){
     if(empty.length===1&&diff>0){empty[0].g=diff;diff=0}
     const x=diff&&items.find(i=>i.off&&i.full-i.off-i.g===diff);
     if(x){x.g=x.full-x.off;x.check=false}
+    /* pozycje, których kolumny (cena × ilość = wartość, cena po rabacie) się nie zgadzają, mogą mieć pomyloną cyfrę */
+    const ok=t=>(t.fin==null||t.full-t.off===t.fin)&&(t.price==null||Math.abs(Math.round(t.qty*t.price)-t.full)<=1);
+    const gOf=t=>t.fin??t.full-t.off;
+    items.forEach(i=>{
+      const t={full:i.full,off:i.off||0,fin:i.fin??null,price:i.price??null,qty:i.qty||1};
+      i.unsure=!ok(t)||i.check;
+      i.opts=[];
+      if(!i.unsure)return;
+      for(const k of["full","off","fin","price"])if(t[k]!=null)for(const v of variants(t[k])){const u={...t,[k]:v};if(ok(u)&&gOf(u)>0)i.opts.push({g:gOf(u)})}
+      if(!i.opts.length)variants(i.g).forEach(v=>i.opts.push({g:v}));
+    });
   }
-  return {store,date:findDate(text),paid,items:items.map(i=>({name:i.name,g:i.g,check:i.check,cat:guessCat(i.name,store,learned)}))};
+  const fixed=solveSum(items,paid);
+  return {store,date:findDate(text),paid,fixed,items:items.map(i=>({name:i.name,g:i.g,g0:i.g0,check:i.check,cat:guessCat(i.name,store,learned)}))};
 }
 function parseDocument(raw,learned){
   const text=fixOcr(raw);
@@ -259,7 +318,9 @@ function parseReceipt(text,learned){
   const dl=lines.find(l=>/^suma\s*(obniz|rabat|opust|upust)/.test(plain(l)));
   const dm=dl&&dl.match(/(\d{1,4})\s?[,.:]\s?(\d\d)\D*$/);
   if(dm&&paid!=null&&items.length&&items.reduce((a,i)=>a+i.g,0)-paid===+dm[1]*100+ +dm[2])items.at(-1).g-=+dm[1]*100+ +dm[2];
-  items.forEach(i=>delete i.alt);
-  return {store,date,paid,items};
+  items.forEach(i=>{i.unsure=i.alt!=null&&i.alt!==i.g;i.opts=i.alt!=null&&i.alt===i.g?[]:variants(i.g).map(g=>({g}))});
+  const fixed=solveSum(items,paid);
+  items.forEach(i=>{delete i.alt;delete i.opts;delete i.unsure});
+  return {store,date,paid,fixed,items};
 }
 if(typeof module!=="undefined")module.exports={reconcile,parsePages,parseDocument,score,parseReceipt,guessCat};

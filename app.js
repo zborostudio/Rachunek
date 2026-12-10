@@ -405,8 +405,10 @@ async function scan(e){
     say(note+(r.items.length?(r.date?"":"Nie odczytałem daty, wstawiłem dzisiejszą."):"Nie rozpoznałem pozycji. Sprawdź kwotę i uzupełnij ręcznie."));
     const preview=(out.images||shots).map(img=>{const k=Math.min(1,900/img.width),c=el("canvas",{width:img.width*k,height:img.height*k});c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c.toDataURL("image/jpeg",0.8)});
     const d={preview,store:shops[nipOf(text)]||r.store,readStore:r.store,date:validDate(r.date)?r.date:today(),paid:r.paid,raw:text,items:r.items.length?r.items.map(i=>({...i,name:near(plain(i.name),names)||i.name,read:i.name})):[{name:"",g:r.paid||0,cat:"Inne"}]};
-    const before={paid:d.paid,date:d.date,items:d.items.map(i=>({...i}))};
-    d.notes=r.items.length?autoFix(d,text,new Date()):[];
+    /* stan sprzed poprawek: wartości sprzed naprawy cyfr przez parser wracają po "Cofnij" */
+    const before={paid:d.paid,date:d.date,items:d.items.map(i=>({...i,g:i.g0??i.g}))};
+    d.notes=(r.fixed||[]).map(f=>`Poprawiłem odczytaną cenę, bo suma się nie zgadzała: ${f.name} ${zl(f.from)} → ${zl(f.to)}.`);
+    if(r.items.length)d.notes.push(...autoFix(d,text,new Date()));
     if(d.notes.length)d.before=before;
     openDraft(d);
   }catch(err){console.error(err);st.className="warn";say(err.name==="PasswordException"?"Ten PDF jest zabezpieczony hasłem.":err.message==="net"?"Nie udało się pobrać silnika odczytu. Sprawdź internet i spróbuj ponownie.":`Odczyt się nie udał. Szczegóły błędu: ${String(err?.message||err).slice(0,160)}`)}
