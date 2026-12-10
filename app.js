@@ -237,9 +237,9 @@ function straighten(img){
   c.noCrop=img.noCrop;x.translate(c.width/2,c.height/2);x.rotate(-deg*Math.PI/180);x.drawImage(img,-img.width/2,-img.height/2);
   return c;
 }
-function prepare(img,binary){
+function prepare(img,binary,big){
   const [sx,sy,sw,sh]=img.noCrop?[0,0,img.width,img.height]:paperBox(img);
-  const k=Math.min(2.5,1800/sw,Math.sqrt(9e6/(sw*sh)));
+  const k=Math.min(big?3.5:2.5,(big?2600:1800)/sw,Math.sqrt((big?1.2e7:9e6)/(sw*sh)));
   const c=el("canvas",{width:Math.round(sw*k),height:Math.round(sh*k)}),x=c.getContext("2d");
   x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(img,sx,sy,sw,sh,0,0,c.width,c.height);
   const d=x.getImageData(0,0,c.width,c.height),p=d.data,w=c.width,h=c.height,W=w+1;
@@ -264,14 +264,17 @@ async function startOcr(){
 }
 /* Tnie stronę na pojedyncze linijki druku. Silnik czytający całą stronę potrafi
    pominąć wiersz (np. z uciętymi literami), więc każdy pas z drukiem czytamy osobno. */
-function textBands(bin){
+function textBands(bin,sparse=false){
   const w=bin.width,h=bin.height,p=bin.getContext("2d").getImageData(0,0,w,h).data;
   const col=new Uint32Array(w);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(p[(y*w+x)*4]<128)col[x]++;
   /* kolumny prawie całe ciemne to tło lub krawędź, nie druk */
   const use=[];for(let x=0;x<w;x++)if(col[x]<h*0.4)use.push(x);
-  const ink=[];
-  for(let y=0;y<h;y++){let n=0;for(const x of use)if(p[(y*w+x)*4]<128)n++;ink.push(n>Math.max(3,w*0.003)&&n<w*0.6)}
+  const cnt=[];
+  for(let y=0;y<h;y++){let n=0;for(const x of use)if(p[(y*w+x)*4]<128)n++;cnt.push(n)}
+  /* szum (ziarno papieru) daje ciemne punkty w każdym wierszu, więc próg zależy od tego, jak gęsty jest prawdziwy druk */
+  const p90=[...cnt].sort((a,b)=>a-b)[Math.floor(h*0.9)],thr=sparse?Math.max(3,w*0.003,p90*0.12):Math.max(3,w*0.003);
+  const ink=cnt.map(n=>n>thr&&n<w*0.6);
   const bands=[];let start=-1,gap=0;
   for(let y=0;y<=h;y++){
     if(y<h&&ink[y]){if(start<0)start=y;gap=0}
@@ -281,18 +284,32 @@ function textBands(bin){
   const left=use.length?use[0]+4:0,right=use.length?use.at(-1)-4:w;
   return {bands,left,width:Math.max(1,right-left)};
 }
-async function readLines(worker,img,say){
-  const gray=prepare(img,false),{bands,left,width}=textBands(prepare(img,true)),out=[];
+async function readLines(worker,img,say,binary=false,big=false,sparse=false){
+  const gray=prepare(img,binary,big),{bands,left,width}=textBands(prepare(img,true,big),sparse),out=[];
   await worker.setParameters({tessedit_pageseg_mode:"7"});
   for(const [n,[a,b]] of bands.entries()){
     if(n%5===0)say(`${Math.round(n/bands.length*100)}%`);
     const top=Math.max(0,a-4),height=Math.min(gray.height,b+4)-top;
+    /* pas wyższy niż jedna linijka (sklejone wiersze) czytamy jako kilka linii */
+    const tall=height>(big?150:110);
     if(height>400)continue;
+    await worker.setParameters({tessedit_pageseg_mode:tall?"6":"7"});
     const c=el("canvas",{width:width+40,height:height+24}),x=c.getContext("2d");
     x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
     x.drawImage(gray,left,top,width,height,20,12,width,height);
     /* śmieci z krawędzi kartki: pionowe kreski, nawiasy */
-    out.push((await worker.recognize(c)).data.text.trim().replace(/^[|\[\]!'_]+\s*|^I{1,2}\s+|\s+(?:[|\[\]!'_lI]+|FI)$/g,""));
+    let line=(await worker.recognize(c)).data.text.trim().replace(/^[|\[\]!'_]+\s*|^I{1,2}\s+|\s+(?:[|\[\]!'_lI]+|FI)$/g,"");
+    /* linia bez czytelnej kwoty na końcu: prawą część czytamy jeszcze raz, tylko cyfry */
+    if(!tall&&!/\d[,.]\s?\d\d\s*[A-G]?$/.test(line)&&!/[*×x]\s*\d+\s?[.,]\s?\d\d\s*\.?$/.test(line)&&/[a-zA-Z]{3}|\*/.test(line)){
+      const cut=Math.round(width*0.62),r=el("canvas",{width:width-cut+40,height:height+24}),rx=r.getContext("2d");
+      rx.fillStyle="#fff";rx.fillRect(0,0,r.width,r.height);rx.drawImage(gray,left+cut,top,width-cut,height,20,12,width-cut,height);
+      await worker.setParameters({tessedit_pageseg_mode:"7",tessedit_char_whitelist:"0123456789,.-ABCDEFG "});
+      const nums=(await worker.recognize(r)).data.text.trim().replace(/\s+/g," ");
+      await worker.setParameters({tessedit_char_whitelist:""});
+      const m=nums.match(/-?\d+ ?[,.] ?\d\d\s*[A-G]?$/);
+      if(m)line+="   "+m[0];
+    }
+    out.push(line);
   }
   return out.filter(Boolean).join("\n");
 }
@@ -303,6 +320,12 @@ async function ocrPages(worker,images,say){
   if(!best.r.date){
     let date=all.find(o=>o.r.date)?.r.date;
     /* dodatkowe próby tylko po datę */
+    /* stopka paragonu (data i godzina) czytana osobno, w powiększeniu */
+    const foot=async big=>{for(const img of images){
+      const c=prepare(img,false,big),h=Math.round(c.height*0.4),f=el("canvas",{width:c.width,height:h});
+      f.getContext("2d").drawImage(c,0,c.height-h,c.width,h,0,0,c.width,h);
+      for(const m of ["6","4"]){await worker.setParameters({tessedit_pageseg_mode:m});date||=findDate((await worker.recognize(f)).data.text);if(date)return}}};
+    if(!date){say("Szukam daty w stopce…");await foot(true);if(!date)await foot(false)}
     for(const binary of [null,false,true]){
       if(date)break;
       say("Szukam daty…");await worker.setParameters({tessedit_pageseg_mode:"6"});
@@ -315,14 +338,15 @@ async function ocrPages(worker,images,say){
 async function passesOcr(worker,images,say,reads){
   const top=[];
   const amounts=t=>(t.match(/\d+[,.]\d\d(?!\d)/g)||[]).length;
-  const passes=[["lines"],[null,"6"],[false,"6"],[true,"6"],[false,"4"]];
+  /* gdy suma nadal się nie zgadza, asystent czyta dokładniej: większe powiększenie i inna obróbka obrazu */
+  const passes=[["lines"],[null,"6"],[false,"6"],[true,"6"],[false,"4"],["lines","sparse"],["lines","bin"],["lines","big"],["lines","bigbin"]];
   let best;
   for(const [n,[binary,psm]] of passes.entries()){
     const pages=[];
     for(const [i,img] of images.entries()){
-      const where=`Czytam… próba ${n+1}, strona ${i+1} z ${images.length}`;
+      const where=(n>=5?"Dokładna analiza, próba ":"Czytam… próba ")+`${n+1} z ${passes.length}, strona ${i+1} z ${images.length}`;
       say(where);
-      if(binary==="lines"){pages.push(await readLines(worker,img,t=>say(`${where}, linijka po linijce ${t}`)));continue}
+      if(binary==="lines"){pages.push(await readLines(worker,img,t=>say(`${where}, linijka po linijce ${t}`),psm==="bin"||psm==="bigbin",psm==="big"||psm==="bigbin",!!psm));continue}
       await worker.setParameters({tessedit_pageseg_mode:psm});
       pages.push((await worker.recognize(binary===null?img:prepare(img,binary))).data.text);
     }
@@ -366,7 +390,7 @@ function pageText(items){
 async function scan(e){
   const files=[...e.target.files];e.target.value="";if(!files.length)return;
   const st=$("status"),say=t=>st.textContent=t,inputs=["cam","gal","pdf"].map($);
-  st.className="";say("Przygotowuję odczyt (za pierwszym razem potrzebny internet)…");
+  st.className="";say("Przygotowuję odczyt (za pierwszym razem potrzebny internet). Jeśli suma się nie zgodzi, asystent przeanalizuje zdjęcie dokładniej, to może potrwać…");
   inputs.forEach(i=>i.disabled=true);
   try{
     let out,shots=[];
